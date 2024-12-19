@@ -85,6 +85,53 @@ def find_dupes():
     print("\nN True Dupes: ", n_true)
 
 
+def get_ABR4_runs(f):
+    prots = ""
+    dsets1 = f.glob("*-SPL.txt")
+    dsets2 = f.glob("*-kHz.txt")
+    pyabr3_clicks = list(f.glob("*.p"))
+    if len(pyabr3_clicks) > 0:
+        pyabr3_clicks = [pyabr3_clicks[0]]
+    dn1 = [str(d.name)[:13] for d in dsets1]
+    dn2 = [str(d.name)[:13] for d in dsets2]
+    dn3 = [str(d.name)[:10] for d in pyabr3_clicks]
+    n = set(dn1).difference(set(dn2))  # clicks don't have kHz
+    if len(n) > 0:
+        for p in n:
+            prots += f"click:{p:s}, "
+    for p in dn2:
+        prots += f"tone:{p:s}, "
+    # if len(dn3) > 0:
+    #     print("dn3: ", dn3)
+    #     exit()
+    for p in dn3:
+        prots += f"pyabr3_clicks:{p:s}, "
+    return prots
+
+
+def find_ABR4_runs(f):
+    """Get the ABR stimulus runs for this subject
+
+    Args:
+        f (path): Path to data subject dirextory
+
+    Returns:
+        string: a string listing the subjects that were done.
+    """
+
+    prots = ""
+    if f.name not in ["Click", "Tones", "Interleaved_plateau"]:
+       prots += get_ABR4_runs(f)
+    else:
+        if f.name in ["Click", "Tones"]:
+            prots += get_ABR4_runs(f)
+        elif f.name == "Interleaved_plateau" and f.is_dir():
+            f_plats = list(f.glob("*.p"))
+            print("f_plats: ", f_plats)
+            prots += f"Interleaved_plateau:{str(f_plats[0].name[:10]):s}, "
+    return prots
+
+
 def get_runs(f):
     """Get the ABR stimulus runs for this subject
 
@@ -94,19 +141,15 @@ def get_runs(f):
     Returns:
         string: a string listing the subjects that were done.
     """
-    dsets1 = f.glob("*-SPL.txt")
-    dsets2 = f.glob("*-kHz.txt")
-    dn1 = [str(d.name)[:13] for d in dsets1]
-    dn2 = [str(d.name)[:13] for d in dsets2]
-    n = set(dn1).difference(set(dn2))  # clicks don't have kHz
-    prots = ""
-    if len(n) > 0:
-        for p in n:
-            prots += f"click:{p:s}, "
-    for p in dn2:
-        prots += f"tone:{p:s}, "
+    prots = find_ABR4_runs(f)
+    for subdir in Path(f).glob("*"):
+        if subdir.is_dir():
+            prots += find_ABR4_runs(Path(subdir))
+    prots += find_ABR4_runs(Path(f, "Click"))
+    prots += find_ABR4_runs(Path(f, "Tone"))
+    prots += find_ABR4_runs(Path(f, "Interleaved_plateau"))
     return prots
-
+    
 
 def parse_date(text, f):
     refile = None
