@@ -16,7 +16,7 @@ ABR_CSVs/*
 # local tests during development
 test_plots/*
 data_quality_results/*
-
+catalog/*_review_*.csv  # various review files for cataloging data quality
 
 # Distribution / packaging
 .DS_Store
