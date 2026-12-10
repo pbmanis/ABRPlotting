@@ -10,8 +10,9 @@ import matplotlib.pyplot as mpl
 import numpy as np
 import scipy.signal
 
-import src.peakdetect as peakdetect  # from Brad Buran's project, but cloned and modified here
-from ABR_Datasets import ABR_Datasets  # just the dict describing the datasets
+import abrplotting.peakdetect as peakdetect  # from Brad Buran's project, but cloned and modified here
+# bug fixed 2026-12-09: unused import; it only worked when run from the repository root
+# from ABR_Datasets import ABR_Datasets  # just the dict describing the datasets
 
 
 class Analyzer(object):
@@ -257,7 +258,10 @@ class Analyzer(object):
         self.timebase = timebase
         refwin = self.gettimeindices(baseline_window)
         sds = np.std(waves[:, refwin[0] : refwin[-1]], axis=1)*SD
-        self.median_sd = np.nanmean(sds)*SD # np.nanmedian(sds)
+        # bug fixed 2026-12-10: SD was applied twice (criterion SD**2 x baseline SD, 6.25x for
+        # SD=2.5); the criterion is SD x the mean baseline SD
+        # self.median_sd = np.nanmean(sds)*SD # np.nanmedian(sds)
+        self.median_sd = np.nanmean(sds)  # np.nanmedian(sds)
         tx = self.gettimeindices(response_window)
         self.max_wave = np.max(np.fabs(waves[:, tx[0] : tx[-1]]), axis=1)
         true_thr = 110.0  # np.max(spls) + 10  # force to have a special value

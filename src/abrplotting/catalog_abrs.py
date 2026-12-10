@@ -6,7 +6,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+# The catalog lives in <repo>/catalog, at the same level as src (this file is <repo>/src/abrplotting)
+CATALOG_FILE: Path = Path(__file__).resolve().parents[2] / "catalog" / "ABRs.xlsx"
+
 """ Generate an excel sheet that catalogs all of the ABR data across multiple eperiments.
+
+This script *tries* to handle all the different directory naming conventions that have been used
+to store ABR data. It will parse the directory name to extract metadata about the subject, and
+then catalog the runs that were done on that subject.
 
 Returns
 -------
@@ -196,9 +203,12 @@ def get_metadata(dirname, filepath=None):
     # before splitting string on underscores and spaces, change some designators
     # used by some personnel to a standard format
     dirname = dirname.lower()
-    dirname = dirname[:8] + dirname[8:].replace(
-        "-", "_"
-    )  # replace hyphens but only after date portion of name
+    if not dirname.startswith("glyt2"): # if not a glyt2, then replace - with _ at start of name
+        dirname = dirname[:8] + dirname[8:].replace(
+            "-", "_"
+        )  # replace hyphens but only after date portion of name
+    else:
+        dirname = dirname.replace("-", "_")
     dirname = dirname.replace("vgatexposed", "vgat_exposed")
     dirname = dirname.replace("vgat", "vgat_wt")
     dirname = dirname.replace("cntnap2homo", "cntnap2_homo")
@@ -212,7 +222,10 @@ def get_metadata(dirname, filepath=None):
     fstr = re.split("[_ ]+", str(dirname))
     datestr = fstr[0]
     ts, refile = parse_date(datestr, filepath)
-    md.date = datetime.datetime.strftime(ts, "%Y.%m.%d")
+    # bug fixed 2026-12-10: the field is "Date"; "md.date" added a new attribute, so the
+    # Date column of the catalog was always empty
+    # md.date = datetime.datetime.strftime(ts, "%Y.%m.%d")
+    md.Date = datetime.datetime.strftime(ts, "%Y.%m.%d")
     # look for age
     r_age = re.compile("^P[0-9]{1,3}", re.IGNORECASE)
     r_sex = re.compile("^[MF]{1}[0-9]*$", re.IGNORECASE)
@@ -225,6 +238,7 @@ def get_metadata(dirname, filepath=None):
     )
     strains = [
         "VGAT",
+        "Glyt2EGFP",
         "CBA",
         "FVB",
         "UBE3A",
@@ -234,7 +248,11 @@ def get_metadata(dirname, filepath=None):
         "NF107",
         "DDY",
         "DBA",
-        "BK2" "Math1cre",
+        # bug fixed 2026-12-10: missing comma joined two strains (separate experiments)
+        # into "BK2Math1cre"
+        # "BK2" "Math1cre",
+        "BK2",
+        "Math1cre",
         "Ai32",
         "CNTNAP2",
         "GP43Thy1",
@@ -245,7 +263,7 @@ def get_metadata(dirname, filepath=None):
     genotypes = [g.lower() for g in genotypes]
     for i, fs in enumerate(fstr):
         fs = fs.strip()
-        print("checking fs: ", fs)
+        # print("checking fs: ", fs)  # debugging output, one line per name part
         m = r_age.match(fs)
         if m is not None:
             md.Age = int(m[0].lower().strip("p"))
@@ -292,10 +310,12 @@ def get_metadata(dirname, filepath=None):
             elif fs.startswith(s):
                 md.Strain = s.upper()
                 gt = fs[len(s) :]
-                print("gt: ", s, gt, filepath)
+                # print("gt: ", s, gt, filepath)  # debugging output
                 if gt in genotypes:
                     md.Genotype = gt.upper()
                 else:
+                    if gt.startswith('x'):
+                        gt = gt[1:]
                     md.Cross = gt.upper()  # not a genotype, probably a cross.
                 break
         if md.Genotype is not None:
@@ -458,8 +478,12 @@ def make_excel_catalog():
     df = pd.DataFrame(abr_f)
     print(df.head())
     print(df.index)
-    make_excel(df, "ABRs.xlsx")
+    CATALOG_FILE.parent.mkdir(exist_ok=True)
+    make_excel(df, CATALOG_FILE)
 
 
 if __name__ == "__main__":
+    from abrplotting.version import get_version_string
+
+    print(f"catalog_abrs  version {get_version_string()}")
     make_excel_catalog()

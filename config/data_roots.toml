@@ -1,0 +1,9 @@
+# Where each named data root is mounted, for each computer (the computer name, without
+# ".local"). The catalog database stores paths relative to these root names, so it holds no
+# machine-specific paths. Add a [<computer>.data_roots] table for each computer used.
+
+[Lytle2]
+results_root = "/Volumes/Pegasus_004/ManisLab_Data3/abr_results/"
+
+[Lytle2.data_roots]
+manislab_data3 = "/Volumes/Pegasus_004/ManisLab_Data3"

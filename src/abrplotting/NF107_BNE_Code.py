@@ -13,7 +13,7 @@ import numpy as np
 import re
 import datetime
 from pylibrary.tools import cprint
-# import src.plotABRs as PA
+# import abrplotting.plotABRs as PA
 from ABR_dataclasses import Mouse_Info
 CP = cprint.cprint
 """
@@ -516,7 +516,7 @@ def verify():
             CP('r', f"   Age in ABR filename does not match:  {md:d} vs {(d_abr-dob).days:4d}")
         
         # verify we can find and read the abr file
-        import src.plotABRs as pABR
+        import abrplotting.plotABRs as pABR
         from ABR_Datasets import ABR_Datasets 
         dsname = "somename"
         P = pABR.ABR(Path(topdir, [Coding[subject].ABRPath]), "clicks", info=ABR_Datasets[dsname], datasetname = dsname)

@@ -51,19 +51,21 @@ from mpl_toolkits.axes_grid1 import Divider, Size
 from statsmodels.formula.api import ols
 
 import ABR_Datasets  # just the dict describing the datasets
-import src.abr_analyzer as abr_analyzer
-import src.abr_funcs as abr_funcs
-import src.abr_reader as ABR_Reader
-import src.make_colormaps as make_colormaps
-from src.abr_dataclasses import ABR_Data
-from src.abr_dataclasses import plotinfo as PlotInfoDataclass
-from src.fit_thresholds import fit_thresholds
-from src.get_configuration import get_configuration
-from src.plot_data import PData
+import abrplotting.abr_analyzer as abr_analyzer
+import abrplotting.abr_funcs as abr_funcs
+import abrplotting.abr_reader as ABR_Reader
+import abrplotting.make_colormaps as make_colormaps
+from abrplotting.abr_dataclasses import ABR_Data
+from abrplotting.abr_dataclasses import plotinfo as PlotInfoDataclass
+from abrplotting.fit_thresholds import fit_thresholds
+from abrplotting.get_configuration import get_configuration
+from abrplotting.plot_data import PData
+from abrplotting.version import get_version_string
 
 pp = pprint.PrettyPrinter(indent=4)
 
 ABRF = abr_funcs.ABRFuncs()
+
 
 def plotClickThresholds(
     allthrs,
@@ -461,9 +463,10 @@ def populate_io_plot(
             color_map=color_map,
             show_x_label=xlab,
             show_y_label=ylab,
+            legend_position={"reference": "figure", "x": 0.8, "y": 0.95, "w": 0.2, "h": 0.80},
             do_individual_plots=do_individual_plots,
         )
-        
+
     elif mode == "tones":
         IOdata, superimposed_io_plot, figure = PData().plotTones(
             subject_data,
@@ -493,7 +496,7 @@ def do_clicks(
     plot_info: object = None,
     nplots: int = 1,
     plot_index: int = 0,
-    do_individual_plots: bool = True,
+    do_individual_plots: bool = False,
 ):
     """analyze the click data
 
@@ -521,11 +524,14 @@ def do_clicks(
     abr_dataframe = ABR_Reader.get_ABR_Dataset(datasetname=dsname, configuration=configuration)
 
     clicksel = {}
+    # print(abr_dataframe.head(20))
+    # print("unique subjects: ", abr_dataframe.Subject.unique())
     subjects = sorted(list(set(abr_dataframe.Subject)))
-    print("Subjects: ", subjects)
-    abr_dataframe.rename(columns={"Strain_x": "Strain"}, inplace=True, errors="ignore")
-    abr_dataframe.rename(columns={"Animal_identier": "Subject"}, inplace=True, errors="ignore")
-    print("group by: ", group_by)
+    print("Subjects in ABR dataframe: ", subjects)
+    # abr_dataframe.rename(columns={"Strain_x": "Strain"}, inplace=True, errors="ignore")
+
+    # abr_dataframe.rename(columns={"Animal_identifier": "Subject"}, inplace=True, errors="ignore")
+    print("Grouping by: ", group_by)
     match group_by:
         case "subjects":
             color_map = make_colormaps.make_subject_colormap(subjects)
@@ -536,18 +542,24 @@ def do_clicks(
         case _:
             raise ValueError(f"Group by {group_by:s} not recognized")
 
+    print('-"*40')
     superimposed_io_plot = None
     figures = []
+    plothandles = []
+    labels = []
     for subject_number, subject in enumerate(subjects):
         if coding is not None:
+            print("Subject: ", subject)
             Group = coding[coding.Subject == subject].Group.values[0]
             sex = (coding[coding.Subject == subject].sex.values[0],)
             age = coding[coding.Subject == subject].age.values[0]
+            strain = coding[coding.Subject == subject].Strain.values[0]
         else:
             Group = "Control"
             sex = "U"
             age = "U"
         subject_data = ABR_Reader.ABR_Reader()
+        print()
         subject_data.setup(
             datapath=Path(top_directory),
             configuration=configuration,
@@ -557,6 +569,7 @@ def do_clicks(
             abr_dataframe=abr_dataframe,
             subject=subject,
             group=Group,
+            strain=strain,
             sex=sex,
             age=age,
         )
@@ -580,7 +593,7 @@ def do_clicks(
         )
         subject_data.print()
 
-        IOdata, superimposed_io_plot, figure = populate_io_plot(
+        IOdata, superimposed_io_plot, legend_info = populate_io_plot(
             subject_data,
             clicksel[subject],
             mode="clicks",
@@ -589,16 +602,18 @@ def do_clicks(
             plot_index=plot_index,
             subject_number=subject_number,
             group_by=group_by,
-            color_map=color_map,
+            color_map="Set2",  # color_map,
             superimposed_io_plot=superimposed_io_plot,
             do_individual_plots=do_individual_plots,
         )
+        print("superimposed_io_plot: ", superimposed_io_plot)
+        plothandles.extend(legend_info["plothandles"])
+        labels.extend(legend_info["labels"])
         dirname = str(Path(subject_data.datadir).name)
         allthrs[dirname] = subject_data
         IO_DF.extend(IOdata)
-        figures.append(figure)
-    
-    
+        figures.append(superimposed_io_plot.figure_handle)
+
     clickIODF = pd.DataFrame(
         IO_DF, columns=["Subject", "run", "spl", "ppio", "thrs", "Group", "Strain"]
     )
@@ -619,13 +634,19 @@ def do_clicks(
         # )
         smarkers = configuration["plot_symbols"]
         # print("smarkers: ", smarkers)
-        # print("strains: ", clickIODF["Strain"].unique())
+        print("strains: ", clickIODF["Strain"].unique())
+        print("group by: ", group_by)
         for s in clickIODF["Strain"].unique():
-            print("s: ", s)
+            print("doing stripplot for strain: ", s)
             if pd.isnull(s):
-                sm = 'o'
+                sm = "o"
             else:
-                sm = smarkers[s]
+                if s.find('::'):
+                    sr = s.replace('::', ';')
+                else:
+                    sr = s
+                # print(smarkers.keys(), s, sr)
+                sm = smarkers[sr]
             sns.stripplot(
                 x=group_by,
                 y="thrs",
@@ -636,7 +657,25 @@ def do_clicks(
                 ax=superimposed_io_plot.axdict["B"],
                 linewidth=0.5,
                 edgecolor="black",
+                palette="Set2",
             )
+            sns.barplot(
+                x=group_by,
+                y="thrs",
+                hue="group_cat",
+                order=configuration["plot_order"][group_by],
+                data=clickIODF[clickIODF["Strain"] == s],
+                ax=superimposed_io_plot.axdict["B"],
+                estimator=np.median,
+                errorbar="ci",
+                err_kws={"linewidth": 1.0, "color": "black"},
+                capsize=0.15,
+                edgecolor="black",
+                saturation=0.5,
+                palette="Set2",
+            )
+        superimposed_io_plot.axdict["B"].set_ylabel("Threshold (dB SPL)", fontsize=10)
+        superimposed_io_plot.axdict["A"].set_xlabel("Click level (dB SPL)", fontsize=10)
         # sns.lineplot(
         #     x="spl",
         #     y="ppio",
@@ -652,16 +691,51 @@ def do_clicks(
         #     # linewidth=1.5,
         #     # markersize=1,
         # )
-        superimposed_io_plot.axdict["B"].legend(loc="upper left", fontsize=7)
+        # superimposed_io_plot.axdict["B"].legend(loc="upper left", fontsize=7)
+
+    # finally, add a legend
+    import matplotlib.lines as mlines
+
+    print("labels: "), labels
+    superimposed_io_plot.axdict["A"].legend(
+        handles=plothandles,
+        labels=labels,
+        ncol=2,
+        fontsize=7,
+        bbox_transform=superimposed_io_plot.figure_handle.transFigure,
+        bbox_to_anchor=(0.97, 0.9),
+    )
+    leghandles = []
+    for strain in clickIODF.Strain.unique():
+        for group in sorted(clickIODF.Group.unique()):
+            if strain.find('::'):
+                sr = s.replace('::', ';')
+            else:
+                sr = s
+                # print(smarkers.keys(), s, sr)
+            sm = configuration['plot_symbols'][sr]
+            l = mlines.Line2D(
+                [],
+                [],
+                color=configuration["plot_colors"][group],
+                marker=sm, # configuration["plot_symbols"][strain],
+                linestyle="None",
+                label=f"{group:s} {strain:s}",
+            )
+            leghandles.append(l)
+    superimposed_io_plot.axdict["B"].legend(handles=leghandles, fontsize=6)
+
     pdf_filename = Path("Individual_Click_Responses.pdf")
     pdf_file = PdfPages(pdf_filename)
     # put superimposed io iplot first in the file.
     superimposed_io_plot.figure_handle.savefig(pdf_file, format="pdf")
-    for fig in figures:
-        fig.figure_handle.savefig(pdf_file, format="pdf")
-    pdf_file.close()
 
-    # mpl.show()
+    # for fig in figures:
+    #     fig.savefig(pdf_file, format="pdf")
+    # pdf_file.close()
+    mpl.show()
+
+    print("wrote Click IO data to: ", pdf_filename)
     clickIODF.to_csv("ClickIO.csv")
 
     # spls = set(clickIODF["spl"])
@@ -823,9 +897,40 @@ def do_tones(
     return plot_info, toneIODF
 
 
-def find_stimuli(top_directory, mode="click"):
-    """find_stimuli Find directories that contain responses to
-    either click or tone stimuli.
+def get_abr4_data_files(top_directory, mode="click"):
+    if mode in ["click", "clicks"]:
+        search = "*-n.txt"
+    elif mode in ["tone", "tones"]:
+        search = "*kHz.txt"
+    else:
+        raise ValueError(f"Mode is not known: {mode:s}, must be 'click' or 'tone'")
+
+    dirs = [
+        tdir
+        for tdir in Path(top_directory).glob("*")
+        if Path(top_directory, tdir).is_dir()
+        and not str(tdir.name).startswith("Recordings_cant_be_used")  # dirs to exclude
+        and not str(tdir.name).startswith("Unsucessful recordings")
+        and not str(tdir.name).startswith("Old Organization")
+        and not str(tdir.name).find("Unsure") >= 0
+    ]
+    dirs_with_data = [d for d in dirs if len(list(Path(d).glob(search))) > 0]
+    dirs_with_data.extend(
+        [
+            d
+            for d in dirs
+            if d.name.startswith("Interleaved")
+            or d.name.startswith("Click")
+            and len(list(Path(d).glob("*.p"))) > 0
+        ]
+    )
+    return dirs_with_data
+
+
+def find_abr_data_files(top_directory, mode="click"):
+    """find_abr_data_files Find directories that contain responses to
+    either click or tone ABR data files
+
 
     Parameters
     ----------
@@ -844,24 +949,20 @@ def find_stimuli(top_directory, mode="click"):
     ValueError
         bad mode definition
     """
-    if mode in ["click", "clicks"]:
-        search = "*-n.txt"
-    elif mode in ["tone", "tones"]:
-        search = "*kHz.txt"
-    else:
-        raise ValueError(f"Mode is not known: {mode:s}, must be 'click' or 'tone'")
+    # first search in the main directory:
+    dirs_with_data = get_abr4_data_files(top_directory, mode=mode)
 
-    dirs = [
-        tdir
-        for tdir in Path(top_directory).glob("*")
-        if Path(top_directory, tdir).is_dir()
-        and not str(tdir.name).startswith("Recordings_cant_be_used")  # dirs to exclude
-        and not str(tdir.name).startswith("Unsucessful recordings")
-        and not str(tdir.name).find("Unsure") >= 0
-    ]
+    # next, search in the subdirectories.
 
-    dirs_with_data = [d for d in dirs if len(list(Path(d).glob(search))) > 0]
-    total_dirs = len(dirs)
+    subdirs = [s for s in Path(top_directory).glob("*") if Path(s).is_dir()]
+    for subdir in subdirs:
+        dx = get_abr4_data_files(subdir, mode=mode)
+        dirs_with_data.extend(dx)
+
+    print(f"\nFound {len(dirs_with_data):d} directories with data:")
+    # for d in dirs_with_data:
+    #     print("   ", str(d))
+    total_dirs = len(dirs_with_data)
     return dirs_with_data, total_dirs
 
 
@@ -871,28 +972,28 @@ def analyze_from_ABR_Datasets_main(
     mode: str = "clicks",
     basedir: Union[Path, str, None] = None,
     coding=None,
-    do_individual_plots: bool = True,
+    do_individual_plots: bool = False,
 ):
-
+    ABR_DS = ABR_Datasets
     for i, dsname in enumerate(datasets):
-        if dsname not in list(ABR_Datasets.keys()):
+        if dsname not in list(ABR_DS.keys()):
             print("These are the known datasets: ")
             print("   ", list(ABR_Datasets.keys()))
             raise ValueError("The selected dataset %s not found in our list of known datasets")
         if mode not in ["tones", "clicks"]:
             raise ValueError("Second argument must be tones or clicks")
 
-        print("Selected ABR Dataset: ", ABR_Datasets[dsname])
+        print("Selected ABR Dataset: ", ABR_DS[dsname])
         top_directory = Path(basedir)  # Path(basedir, ABR_Datasets[dsname].directory)
         print("\nTop_directory", top_directory)
 
-        dirs_with_data, total_dirs = find_stimuli(top_directory, mode=mode)
+        dirs_with_data, total_dirs = find_abr_data_files(top_directory, mode=mode)
 
         if mode == "clicks":
             plot_info, IO_DF = do_clicks(
                 dsname=dsname,
                 configuration=configuration,
-                ABR_Datasets=ABR_Datasets,
+                ABR_Datasets=ABR_DS,
                 coding=coding,
                 group_by="Group",  # "group", "genotype", "subject", "sex"
                 nplots=total_dirs,
@@ -905,7 +1006,7 @@ def analyze_from_ABR_Datasets_main(
             plot_info, IO_DF = do_tones(
                 dsname,
                 configuration=configuration,
-                ABR_Datasets=ABR_Datasets,
+                ABR_Datasets=ABR_DS,
                 group_by="Group",
                 coding=coding,
                 top_directory=top_directory,
@@ -1184,37 +1285,18 @@ def place_legend(P, x, y, spacing=0.05, experiment=None):
         )
 
 
-if __name__ == "__main__":
-    # Say, "the default sans-serif font is COMIC SANS"
-    import matplotlib
-    from matplotlib import font_manager as FM
-
-    mpl.rcParams.update(
-        {"text.usetex": True, "font.family": "sans-serif", "font.sans-serif": ["Helvetica"]}
-    )
-    myFont = FM.FontProperties(family="Arial", size=11)
-
-    # main()
-    # analyze_from_excel(datasets= ['Tessa_BNE', 'Tessa_NF107Ai32', 'Tessa_CBA'])
-
-    # plot_click_io_from_excel(
-    #     datasets=["Tessa_BNE"],
-    #     groups=["B", "A", "AA", "AAA"],
-    #     coding=get_coding_data(Experiment),
-    #     picking=False,
-    # )
-    from ABR_Datasets import ABR_Datasets
-
-    # dataset = "Reggie_CBA_Age"
-    # experimentname = "CBA_Age"
-    dataset = "Tessa_BNE"  #
-    experimentname = "NF107Ai32_NIHL"
+def main():
+    print(f"plotABRs  version {get_version_string()}")
+    dataset = "Reggie_CBA_Age"  #
+    experimentname = "CBA_Age"
     # dataset = "Reggie_NIHL"
     # experimentname = "NIHL"
+
     # dataset = "Tessa_VGAT"
     # experimentname = "VGAT"
+    ABR_DS = ABR_Datasets
+    ds = ABR_DS[dataset]
 
-    ds = ABR_Datasets[dataset]
     if ds.config is not None:
         configurations = get_configuration(ds.config)
         if experimentname not in configurations[0]:
@@ -1236,5 +1318,36 @@ if __name__ == "__main__":
         mode="clicks",
         basedir=basedir,
         coding=coding,
-        do_individual_plots=True,
+        do_individual_plots=False,
     )
+
+
+if __name__ == "__main__":
+    # Say, "the default sans-serif font is COMIC SANS"
+    import matplotlib
+    from matplotlib import font_manager as FM
+
+    mpl.rcParams.update(
+        {"text.usetex": True, "font.family": "sans-serif", "font.sans-serif": ["Arial"]}
+    )
+    myFont = FM.FontProperties(family="Arial", size=11)
+
+    # main()
+    # analyze_from_excel(datasets= ['Tessa_BNE', 'Tessa_NF107Ai32', 'Tessa_CBA'])
+
+    # plot_click_io_from_excel(
+    #     datasets=["Tessa_BNE"],
+    #     groups=["B", "A", "AA", "AAA"],
+    #     coding=get_coding_data(Experiment),
+    #     picking=False,
+    # )
+    from ABR_Datasets import ABR_Datasets
+
+    # dataset = "Reggie_CBA_Age"
+    # experimentname = "CBA_Age"
+    # dataset = "Reggie_NIHL"
+    # experimentname = "NIHL"
+    # dataset = "Tessa_BNE"
+    # experimentname = "NF107Ai32_NIHL"
+
+    main()

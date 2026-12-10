@@ -1,0 +1,28 @@
+# Plot styles for the ABR summaries.
+#
+# [groups]: a color and matplotlib marker for each group name. Group names are one
+# vocabulary across datasets, so a group looks the same in every plot.
+# [datasets.<name>]: the order of the groups in that dataset's plots.
+#
+# Seeded 2026-12-10 from RE_CBA/config/experiments.cfg (CBA_Age and GlyT2_NIHL:
+# plot_colors.line_plot_colors and plot_symbols). Groups not listed here take the colors
+# in click_analysis.DEFAULT_COLORS, in order, and are placed after the listed ones, sorted.
+
+[groups]
+"Preweaning" = { color = "#FAA6C9FF", marker = "s" }
+"Pubescent" = { color = "#5DBB63FF", marker = "o" }
+"Young Adult" = { color = "#6495EDFF", marker = "x" }
+"Mature Adult" = { color = "#888888FF", marker = "d" }
+"Old Adult" = { color = "#BBBBBBFF", marker = "*" }
+"Sham" = { color = "#75BBFDFF", marker = "o" }
+"NE106" = { color = "#029386FF", marker = "x" }
+"NE115" = { color = "#929591FF", marker = "d" }
+"M" = { color = "#6495EDFF", marker = "x" }
+"F" = { color = "#FAA6C9FF", marker = "o" }
+"ND" = { color = "#000000FF", marker = "x" }
+
+[datasets.Reggie_CBA_Age]
+group_order = ["Preweaning", "Pubescent", "Young Adult", "Mature Adult", "Old Adult"]
+
+[datasets.Reggie_NIHL]
+group_order = ["Sham", "NE106", "NE115", "NE3days115"]

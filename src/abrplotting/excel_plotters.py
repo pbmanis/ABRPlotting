@@ -1,8 +1,12 @@
+from typing import Union
+
 import matplotlib.pyplot as mpl
 import pandas as pd
 import numpy as np
 from pylibrary.tools import cprint as CP
 import seaborn as sns
+
+from abrplotting.catalog_abrs import CATALOG_FILE
 
 def get_dirs(row, datatype="click", plot_info=None, nplots: int = 1, plot_index: int = 0):
     """get the data set directories for this row that have the data type
@@ -55,7 +59,7 @@ def get_dirs(row, datatype="click", plot_info=None, nplots: int = 1, plot_index:
 def analyze_from_excel(
     datasets=["Tessa_NF107"], agerange=(20, 150), datatype: str = "click", group: str = "WT"
 ):
-    df = pd.read_excel("ABRs.xlsx", sheet_name="Sheet1")
+    df = pd.read_excel(CATALOG_FILE, sheet_name="Sheet1")
     df.rename(columns={"Group": "dataset"}, inplace=True)
     df["Group"] = ""  # nothing here...
     for dataset in datasets:  # for each of the datasets, analyze
@@ -132,7 +136,7 @@ def plot_click_io_from_excel(
     picking: bool = False,
     thrplot=False,
 ):
-    df0 = pd.read_excel("ABRs.xlsx", sheet_name="Sheet1")  # get main database
+    df0 = pd.read_excel(CATALOG_FILE, sheet_name="Sheet1")  # get main database
 
     print("datasets: ", datasets)
     print("Groups on call to plot_io_from_excel: ", groups)

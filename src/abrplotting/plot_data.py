@@ -10,11 +10,11 @@ import pylibrary.plotting.plothelpers as PH
 from matplotlib import pyplot as mpl
 from matplotlib.backends.backend_pdf import PdfPages
 
-import src.abr_analyzer as abr_analyzer
-import src.make_colormaps as make_colormaps
-from src.abr_dataclasses import ABR_Data
-from src.fit_thresholds import fit_thresholds
-from src.get_configuration import get_configuration
+import abrplotting.abr_analyzer as abr_analyzer
+import abrplotting.make_colormaps as make_colormaps
+from abrplotting.abr_dataclasses import ABR_Data
+from abrplotting.fit_thresholds import fit_thresholds
+from abrplotting.get_configuration import get_configuration
 
 pp = pprint.PrettyPrinter(indent=4)
 
@@ -24,7 +24,14 @@ class PData(object):
         pass
 
     def analyze_one_subject_run(
-        self, subject_data, run, mode: str = "clicks", analyzer=None, freq: float = None
+        self,
+        subject_data,
+        run,
+        mode: str = "clicks",
+        analyzer=None,
+        freq: float = None,
+        csv_folder: Path = Path("ABR_CSVs"),
+        threshold_factor: float = 2.5,
     ):
 
         assert analyzer is not None
@@ -36,10 +43,10 @@ class PData(object):
         else:
             raise ValueError("mode must be 'clicks' or 'tones'")
         data = s_data
-        if subject_data.subject is not None:
+        if subject_data.subject is not None and subject_data.group != "Control":
             datatitle = f"{subject_data.subject:s}\nNE: {subject_data.SPL:5.1f} dBSPL"
         else:
-            datatitle = f"{str(subject_data.datapath.parts[-1]):s}\n{run:s}"
+            datatitle = f"{str(subject_data.datapath.parts[-1]):s}\n{subject_data.subject:s} P{int(subject_data.age):d}D\n{run:s}"
         thrs = {}
         if mode == "clicks":
             waves = data["waves"]
@@ -59,7 +66,14 @@ class PData(object):
         waves_df["time"] = tuple(t)
         for i, spln in enumerate(splnames):
             waves_df[spln] = waves[i] * 1e6  # convert to microvolts for the CSV file
-        waves_df.to_csv(Path("ABR_CSVs", f"{str(subject_data.datapath.parts[-1]):s}" + ".csv"))
+        # bug fixed 2026-12-09: the file was named after the dataset directory, so each subject
+        # overwrote the last; name it after the subject and run (and frequency for tones)
+        # waves_df.to_csv(Path("ABR_CSVs", f"{str(subject_data.datapath.parts[-1]):s}" + ".csv"))
+        csv_name: str = f"{subject_data.subject!s}_{run:s}"
+        if mode == "tones":
+            csv_name += f"_{float(freq):.0f}Hz"
+        # csv_folder added 2026-12-10, so callers (the GUI) need not change the working directory
+        waves_df.to_csv(Path(csv_folder, f"{csv_name:s}.csv"))
         analyzer.analyze(t, waves, dev=subject_data.dev)
         pnp = analyzer.p1n1p2
         p1 = pnp["p1"]
@@ -72,7 +86,9 @@ class PData(object):
             spls=spls,
             response_window=[2.0, 6.0],
             baseline_window=tb,
-            SD=2.5,
+            # changed 2026-12-10: the factor is adjustable (threshold_factor, default 2.5)
+            # SD=2.5,
+            SD=threshold_factor,
             # spec_bandpass=self.spec_bandpass,
         )
         if len(spls) > 2:  # this needs some protection from "stopped" runs
@@ -242,9 +258,11 @@ class PData(object):
 
         if stimtype == "clicks":
             if group is not None:
-                label = f"{group:s} ({subject_data.clickdata[run]['SPL']:5.1f})"
+                print("group: ", group)
+                print("subject_data.clickdata[run]: ", subject_data.clickdata[run])
+                label = f"{group:s} {subject_data.Strain!s}" # ({subject_data.clickdata[run]['SPL']!s})"
             elif subject_data.clickdata[run]["Subject"] is not None:
-                label = f"{subject_data.clickdata[run]['Subject']:s} ({subject_data.clickdata[run]['SPL']:5.1f})"
+                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.Strain!s}" #  ({subject_data.clickdata[run]['SPL']!s})"
             else:
                 label = f"{str(subject_data.datapath.parts[-1]):s}\n{run:s}"
 
@@ -320,11 +338,11 @@ class PData(object):
         if show_calbar:
             # plot a calibration bar for the voltage traces
             sf = 8
-            x = [7.5, 7.5]
+            x = [1.0, 1.0]
             y = np.array([0, 1e-6]) * sf * scale_factor + 105.0  # put at 105 dB...
             ax.plot(x, y, linewidth=1.5)  # put 1 uV cal bar at highest sound level
             ax.text(
-                x[0] + 0.1,
+                x[0] + 0.2,
                 np.mean(y),
                 s=r"1 $\mu V$",
                 ha="left",
@@ -403,7 +421,7 @@ class PData(object):
             ax.set_ylabel("dBSPL")
         if show_x_label:
             ax.set_xlabel("T (ms)")
-        ax.set_xlim(0, 10.0)
+        ax.set_xlim(0, 20.0)
         ax.set_ylim(10.0, 115.0)
         PH.set_axes_ticks(
             ax,
@@ -434,6 +452,7 @@ class PData(object):
         superimposed_io_plot=None,
         show_y_label: bool = True,  # for the many-paneled plots
         show_x_label: bool = True,
+        legend_position: dict = {'reference': 'axis', 'x': 0.05, 'y': 0.95, 'w': 0.2, 'h': 0.3},
         PSDplot: bool = False,
         verbose=False,
         do_individual_plots: bool = True,
@@ -477,6 +496,9 @@ class PData(object):
             elif drow.Sex.values[0] == "F":
                 marker = "o"
                 sex_marker = "o"
+            else:
+                marker = "o"
+                sex_marker = '+'
 
         spl_color_map, freq_colormap = make_colormaps.make_spl_freq_colormap()
         if do_individual_plots:
@@ -495,6 +517,9 @@ class PData(object):
         IO_DF = []
         sf = 8
         sf_cvt = 1e6
+        labels = []
+        plothandles = []
+        result = None
         for index, run in enumerate(list(subject_data.clickdata.keys())):  # for all the click data
             # datatitle = datatitle.replace('_', '\_')  # if TeX is enabled, will need to escape the underscores
             result = self.analyze_one_subject_run(
@@ -550,27 +575,27 @@ class PData(object):
             if superimposed_io_plot is None:  # need to build superimposed plot across subjects
                 print("Creating plot to superimpose IO functions")
                 sizer = {
-                    "A": {"pos": [0.08, 0.55, 0.08, 0.8]},
-                    "B": {"pos": [0.67, 0.25, 0.08, 0.8]},
+                    "A": {"pos": [0.08, 0.4, 0.12, 0.8]},
+                    "B": {"pos": [0.52, 0.2, 0.12, 0.8]},
                 }
                 superimposed_io_plot = PH.arbitrary_grid(
                     sizer=sizer,
                     order="rowsfirst",
-                    figsize=(8, 5.5),
+                    figsize=(10, 5.5),
                     margins={
                         "leftmargin": 0.1,
-                        "rightmargin": 0.08,
+                        "rightmargin": 0.75,
                         "topmargin": 0.1,
                         "bottommargin": 0.12,
                     },
                 )
 
             if subject_data.clickdata[run]["Subject"] is not None:
-                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.clickdata[run]['Strain']!s} ({subject_data.clickdata[run]['SPL']:5.1f})"
-            # elif group_by == "group":
-            #     label = f"{subject_data.clickdata[run]['group']:s}"
-            # elif group_by == "Strain":
-            #     label = f"{subject_data.clickdata[run]["Strain"]:s} ({subject_data.clickdata[run]['SPL']:5.1f})"
+                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.clickdata[run]['Strain']!s}" #  ({subject_data.clickdata[run]['SPL']!s})"
+            elif group_by == "group":
+                label = f"{subject_data.clickdata[run]['group']:s}"
+            elif group_by == "Strain":
+                label = f"{subject_data.clickdata[run]['Strain']:s} ({subject_data.clickdata[run]['SPL']:5.1f})"
             else:
                 label = f"{str(subject_data.datapath.parts[-1]):s}\n{run:s}"
             if label not in subject_data.superIOLabels:
@@ -578,7 +603,8 @@ class PData(object):
             else:
                 label = None
 
-            superimposed_io_plot.axdict["A"].plot(
+            # print("label: ", label, group_by)
+            ph, = superimposed_io_plot.axdict["A"].plot(
                 result["spls"],
                 sf_cvt * result["Analyzer"].ppio,
                 marker=group_symbol,  # sex_marker,
@@ -586,6 +612,9 @@ class PData(object):
                 color=group_color,
                 label=label,
             )
+            if label is not None:
+                labels.append(label)
+                plothandles.append(ph)
             ylims = list(superimposed_io_plot.axdict["A"].get_ylim())
             if ylims[1] < 2.0:
                 ylims[1] = 2.0
@@ -603,17 +632,31 @@ class PData(object):
                     subject_data.clickdata[run]["Strain"],
                 ]
             )
-    
+            maxuv = 5
             PH.set_axes_ticks(
                 superimposed_io_plot.axdict["A"],
                 xticks=[0, 25, 50, 75, 100],
                 xticks_str=["0", "25", "50", "75", "100"],
-                yticks=range(0, 7),
-                yticks_str=[f"{y:d}" for y in range(0, 7)],
-                y_minor=0.5 + np.arange(0, 6),
+
+                yticks=range(0, maxuv+1),
+                yticks_str=[f"{y:d}" for y in range(0, maxuv+1)],
+                y_minor=0.5 + np.arange(0, maxuv),
             )
-        legend = superimposed_io_plot.axdict["A"].legend(ncol=4, loc="upper left")
-        for label in legend.get_texts():
+        
+        # end of ioplot loop
+        # superimposed_io_plot.axdict["A"].legend(
+        #         ncol=4, 
+        #         loc='upper left',
+        #         fontsize=5,
+        #         bbox_to_anchor=(legend_position['x'], legend_position['y'], legend_position['w'], legend_position['h']),
+        #         bbox_transform=superimposed_io_plot.figure_handle.transFigure)
+        
+        if result is None:
+            print(f"Empty click IO result for {subject_data.subject}")
+            raise ValueError
+            
+        
+        for label in superimposed_io_plot.axdict["A"].legend().get_texts():
             label.set_fontsize(5)
         if show_x_label:
             superimposed_io_plot.axdict["A"].set_xlabel("Click level (dBSPL)")
@@ -665,8 +708,8 @@ class PData(object):
         for s in list(self.thrs.keys()):
             print(f"dataset: {s:s}  thr={self.thrs[s]:.0f}")
         print("-" * 40)
-
-        return IO_DF, superimposed_io_plot, self.click_io_plot
+        legend_info = {'plothandles': plothandles, 'labels': labels}
+        return IO_DF, superimposed_io_plot, legend_info
 
     def plotTones(
         self,

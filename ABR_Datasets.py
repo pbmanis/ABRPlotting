@@ -31,7 +31,7 @@ Each entry in the nested dictionary is structured as follows:
 "codefile = the name of a python file that has additional information about the animal codes 
     (IDs, etc.). 
 """
-from src.abr_dataclasses import ABR_Data
+from abrplotting.abr_dataclasses import ABR_Data
 
 ABR_Datasets = {
     "NrCAMKO": ABR_Data(
@@ -81,7 +81,9 @@ ABR_Datasets = {
         minlat = 2.2,
         invert = True,
     ),
-    "GP43Norm ": ABR_Data(
+    # bug fixed 2026-12-10: the key had a trailing space, so "GP43Norm" did not find it
+    # "GP43Norm ": ABR_Data(
+    "GP43Norm": ABR_Data(
         directory ="Tessa/GP4.3-Thy1-Normal",
         term = "\r",
         minlat = 2.2,
