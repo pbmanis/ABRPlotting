@@ -1,0 +1,52 @@
+[project]
+name = "abrplotting"
+version = "2026.12.9.0"
+description = "Analysis and plotting of ABR data from pyabr3 and ABR4 (matlab)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "Paul B. Manis", email = "pmanis@med.unc.edu" }]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "numpy<2.3.0",  # matches pyabr3's pin
+    "scipy>=1.15",
+    "matplotlib>=3.10",
+    "pandas",
+    "seaborn>=0.13",
+    "statsmodels",
+    "scikit-posthocs",
+    "lmfit",
+    "h5py",
+    "openpyxl>=3.1.2",
+    "xlsxwriter",
+    "pyqt6>=6.7",
+    "pyqtgraph>=0.13.7",
+    "pylibrary",
+    "pyabr3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4", "ruff", "mypy"]
+
+[project.scripts]
+abrp = "abrplotting.plotABRs:main"
+abrplotting = "abrplotting.gui.main_window:main"
+
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["abrplotting*"]
+
+[tool.uv.sources]
+pylibrary = { git = "https://github.com/pbmanis/pylibrary" }
+pyabr3 = { path = "../pyabr3", editable = true }
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
