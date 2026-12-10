@@ -13,6 +13,11 @@ abrp_venv/*
 # output datasets
 ABR_CSVs/*
 
+# local tests during development
+test_plots/*
+data_quality_results/*
+
+
 # Distribution / packaging
 .DS_Store
 .Python
