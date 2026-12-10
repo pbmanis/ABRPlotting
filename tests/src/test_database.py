@@ -1,0 +1,243 @@
+"""Tests for the catalog database schema (abrplotting.database), on a temporary file."""
+
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from abrplotting.database import SCHEMA_VERSION, open_database, resolve_params, set_param
+
+TABLES: set[str] = {
+    "subjects",
+    "treatments",
+    "sessions",
+    "runs",
+    "datasets",
+    "dataset_members",
+    "analysis_params",
+    "results",
+}
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """A new database with one session (no subject yet) in Reggie_CBA_Age."""
+    connection: sqlite3.Connection = open_database(tmp_path / "test.sqlite")
+    connection.execute(
+        "INSERT INTO sessions (session_id, date, data_root, data_directory) VALUES (?, ?, ?, ?)",
+        (1, "2025-03-19", "manislab_data3", "abr_data/Reggie_CBA_Age/CBA_F_N019_p269_NT"),
+    )
+    yield connection
+    connection.close()
+
+
+def add_run(db: sqlite3.Connection, folder: str, run_name: str, stimulus: str = "tone") -> None:
+    """Insert a pyabr3 run into session 1."""
+    db.execute(
+        "INSERT INTO runs (session_id, run_name, stimulus, program, folder) VALUES (1, ?, ?, ?, ?)",
+        (run_name, stimulus, "pyabr3", folder),
+    )
+
+
+def test_new_database_has_schema(tmp_path: Path) -> None:
+    """A new file gets every table and the schema version."""
+    connection: sqlite3.Connection = open_database(tmp_path / "new.sqlite")
+    names: set[str] = {
+        row["name"]
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert names == TABLES
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_reopen_keeps_data(tmp_path: Path) -> None:
+    """Opening an existing database does not recreate it."""
+    path: Path = tmp_path / "keep.sqlite"
+    connection: sqlite3.Connection = open_database(path)
+    connection.execute("INSERT INTO datasets (name) VALUES ('Reggie_CBA_Age')")
+    connection.commit()
+    connection.close()
+    connection = open_database(path)
+    assert connection.execute("SELECT name FROM datasets").fetchone()["name"] == "Reggie_CBA_Age"
+
+
+def test_other_schema_version_is_refused(tmp_path: Path) -> None:
+    """A database written with another schema version is not opened."""
+    path: Path = tmp_path / "old.sqlite"
+    connection: sqlite3.Connection = sqlite3.connect(path)
+    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1:d}")
+    connection.close()
+    with pytest.raises(ValueError, match="schema version"):
+        open_database(path)
+
+
+def test_session_without_subject_is_kept(db: sqlite3.Connection) -> None:
+    """A session whose folder name gives no subject is recorded, with subject_id empty."""
+    row: sqlite3.Row = db.execute("SELECT subject_id FROM sessions WHERE session_id = 1").fetchone()
+    assert row["subject_id"] is None
+
+
+def test_foreign_keys_enforced(db: sqlite3.Connection) -> None:
+    """A run must belong to an existing session."""
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO runs (session_id, run_name, stimulus, program) "
+            "VALUES (99, 'x', 'click', 'ABR4')"
+        )
+
+
+def test_same_run_name_in_two_folders(db: sqlite3.Connection) -> None:
+    """The same series in Interleaved_plateau and Interleaved_plateau_High are two runs."""
+    add_run(db, "Interleaved_plateau", "2024-12-10_000", "interleaved_plateau")
+    add_run(db, "Interleaved_plateau_High", "2024-12-10_000", "interleaved_plateau")
+    assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 2
+
+
+def test_duplicate_run_in_one_folder_is_refused(db: sqlite3.Connection) -> None:
+    """A run name appears once per folder in a session."""
+    add_run(db, "Interleaved_plateau", "2025-03-19_001", "interleaved_plateau")
+    with pytest.raises(sqlite3.IntegrityError):
+        add_run(db, "Interleaved_plateau", "2025-03-19_001", "interleaved_plateau")
+
+
+def test_unknown_stimulus_is_refused(db: sqlite3.Connection) -> None:
+    """Only click, tone and interleaved_plateau runs are stored."""
+    with pytest.raises(sqlite3.IntegrityError):
+        add_run(db, "Click", "2025-03-19", "noise")
+
+
+def test_one_default_parameter_set(db: sqlite3.Connection) -> None:
+    """There is at most one default parameter set, and it has no scope_id."""
+    db.execute("INSERT INTO analysis_params (scope, hpf_hz) VALUES ('default', 300.0)")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO analysis_params (scope, hpf_hz) VALUES ('default', 500.0)")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO analysis_params (scope, scope_id) VALUES ('default', 1)")
+
+
+def test_scoped_parameters_need_scope_id(db: sqlite3.Connection) -> None:
+    """A dataset, subject or session parameter set names what it applies to."""
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO analysis_params (scope, hpf_hz) VALUES ('dataset', 500.0)")
+    db.execute("INSERT INTO analysis_params (scope, scope_id, hpf_hz) VALUES ('dataset', 1, 500.0)")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO analysis_params (scope, scope_id) VALUES ('dataset', 1)")
+
+
+def test_copy_points_to_original(db: sqlite3.Connection) -> None:
+    """A copy records its original and how it compares; the original is marked as such."""
+    add_run(db, "Click", "20230124-1145", "click")
+    add_run(db, "Old", "20230124-1145", "click")
+    db.execute("UPDATE runs SET copy_check = 'original' WHERE folder = 'Click'")
+    db.execute(
+        "UPDATE runs SET copy_of = (SELECT run_id FROM runs WHERE folder = 'Click'), "
+        "copy_check = 'identical' WHERE folder = 'Old'"
+    )
+    originals: list[str] = [
+        row["folder"] for row in db.execute("SELECT folder FROM runs WHERE copy_of IS NULL")
+    ]
+    assert originals == ["Click"]
+
+
+@pytest.mark.parametrize(
+    "copy_of, copy_check",
+    [
+        (1, None),  # a copy must say how it compares
+        (1, "original"),  # a copy is not an original
+        (None, "identical"),  # a comparison needs an original
+        (1, "similar"),  # unknown comparison
+    ],
+)
+def test_inconsistent_copy_is_refused(
+    db: sqlite3.Connection, copy_of: int | None, copy_check: str | None
+) -> None:
+    """copy_of and copy_check must agree."""
+    add_run(db, "Click", "20230124-1145", "click")  # run_id 1
+    add_run(db, "Old", "20230124-1145", "click")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "UPDATE runs SET copy_of = ?, copy_check = ? WHERE folder = 'Old'",
+            (copy_of, copy_check),
+        )
+
+
+def test_run_is_not_its_own_copy(db: sqlite3.Connection) -> None:
+    """A run cannot point to itself."""
+    add_run(db, "Click", "20230124-1145", "click")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE runs SET copy_of = run_id, copy_check = 'identical'")
+
+
+def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
+    """A version 1 database gains the estimated_threshold_db (v2), polarity_flag (v3) and
+    picker setting (v4) columns, keeping its rows."""
+    path: Path = tmp_path / "v1.sqlite"
+    connection: sqlite3.Connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE analysis_params (param_id INTEGER PRIMARY KEY, scope TEXT)")
+    connection.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, run_name TEXT)")
+    connection.execute("INSERT INTO analysis_params (scope) VALUES ('default')")
+    connection.execute("PRAGMA user_version = 1")
+    connection.commit()
+    connection.close()
+    connection = open_database(path)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    row: sqlite3.Row = connection.execute(
+        "SELECT scope, estimated_threshold_db FROM analysis_params"
+    ).fetchone()
+    assert tuple(row) == ("default", None)
+    params: list[str] = [
+        r["name"] for r in connection.execute("PRAGMA table_info(analysis_params)")
+    ]
+    assert params[-4:] == ["p1_first_window_ms", "p1_before_ms", "p1_after_ms", "p1_noise_factor"]
+    columns: list[str] = [r["name"] for r in connection.execute("PRAGMA table_info(runs)")]
+    assert columns == ["run_id", "run_name", "polarity_flag"]
+
+
+def test_resolve_params_most_specific_scope(db: sqlite3.Connection) -> None:
+    """Each parameter comes from the most specific scope that sets it, with its scope."""
+    db.execute("INSERT INTO subjects (subject_id, animal_identifier) VALUES (7, 'N019')")
+    db.execute("UPDATE sessions SET subject_id = 7 WHERE session_id = 1")
+    db.execute("INSERT INTO datasets (dataset_id, name) VALUES (3, 'Reggie_CBA_Age')")
+    rows: list[tuple] = [
+        ("default", None, 500.0, 2500.0, 0, 2.2),
+        ("dataset", 3, 300.0, 3000.0, None, None),
+        ("subject", 7, None, None, 1, None),
+        ("session", 1, None, 2800.0, None, None),
+        ("dataset", 4, 100.0, None, None, None),  # another dataset: not used
+    ]
+    db.executemany(
+        "INSERT INTO analysis_params (scope, scope_id, hpf_hz, lpf_hz, invert, min_latency_ms) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    assert resolve_params(db, 1, 3) == {
+        "hpf_hz": (300.0, "dataset"),
+        "lpf_hz": (2800.0, "session"),
+        "invert": (1, "subject"),
+        "min_latency_ms": (2.2, "default"),
+    }
+
+
+def test_resolve_params_without_subject(db: sqlite3.Connection) -> None:
+    """A session with no subject skips the subject scope; nothing set gives an empty result."""
+    assert resolve_params(db, 1, 3) == {}
+    db.execute("INSERT INTO analysis_params (scope, scope_id, fit_index) VALUES ('dataset', 3, 4)")
+    assert resolve_params(db, 1, 3) == {"fit_index": (4, "dataset")}
+
+
+def test_set_param(db: sqlite3.Connection) -> None:
+    """A parameter is saved at its scope, changed in place, and cleared back to the next scope."""
+    db.execute("INSERT INTO datasets (dataset_id, name) VALUES (3, 'Reggie_CBA_Age')")
+    set_param(db, "dataset", 3, "min_latency_ms", 2.2)
+    set_param(db, "session", 1, "min_latency_ms", 3.5)
+    assert resolve_params(db, 1, 3)["min_latency_ms"] == (3.5, "session")
+    set_param(db, "session", 1, "p1_after_ms", 0.8)  # same row, another column
+    assert (
+        db.execute("SELECT COUNT(*) FROM analysis_params WHERE scope = 'session'").fetchone()[0]
+        == 1
+    )
+    set_param(db, "session", 1, "min_latency_ms", None)
+    assert resolve_params(db, 1, 3)["min_latency_ms"] == (2.2, "dataset")
+    with pytest.raises(ValueError, match="not an analysis parameter"):
+        set_param(db, "session", 1, "scope; DROP TABLE runs", 1)
