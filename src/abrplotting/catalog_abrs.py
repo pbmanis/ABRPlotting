@@ -204,7 +204,16 @@ def get_metadata(dirname, filepath=None):
     # used by some personnel to a standard format
     dirname = dirname.lower()
     if not dirname.startswith("glyt2"): # if not a glyt2, then replace - with _ at start of name
-        dirname = dirname[:8] + dirname[8:].replace(
+        # bug fixed 2026-12-10: the date was taken as the first 8 characters, so with a
+        # 6-digit date ("090211-p59-cba-m-1") the age stayed joined to it and was not found;
+        # find the date's length (mm-dd-yyyy, or 6 to 8 digits) instead; names that do not
+        # start with a date keep the first 8 characters as before
+        # dirname = dirname[:8] + dirname[8:].replace(
+        #     "-", "_"
+        # )  # replace hyphens but only after date portion of name
+        date_part = re.match(r"^(\d{1,2}-\d{1,2}-\d{2,4}|\d{6,8})", dirname)
+        n_date: int = len(date_part[0]) if date_part is not None else 8
+        dirname = dirname[:n_date] + dirname[n_date:].replace(
             "-", "_"
         )  # replace hyphens but only after date portion of name
     else:
