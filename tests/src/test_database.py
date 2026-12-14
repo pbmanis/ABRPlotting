@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from abrplotting.database import SCHEMA_VERSION, open_database, resolve_params, set_param
+from abrplotting.database import (
+    SCHEMA_VERSION,
+    active_exclusions,
+    open_database,
+    resolve_params,
+    set_exclusion,
+    set_param,
+)
 
 TABLES: set[str] = {
     "subjects",
@@ -17,6 +24,9 @@ TABLES: set[str] = {
     "dataset_members",
     "analysis_params",
     "results",
+    "exclusions",
+    "analyses",
+    "analysis_results",
 }
 
 
@@ -189,9 +199,60 @@ def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
     params: list[str] = [
         r["name"] for r in connection.execute("PRAGMA table_info(analysis_params)")
     ]
-    assert params[-4:] == ["p1_first_window_ms", "p1_before_ms", "p1_after_ms", "p1_noise_factor"]
+    assert params[-5:] == [
+        "p1_first_window_ms", "p1_before_ms", "p1_after_ms", "p1_noise_factor", "average_repeats"
+    ]  # fmt: skip
     columns: list[str] = [r["name"] for r in connection.execute("PRAGMA table_info(runs)")]
     assert columns == ["run_id", "run_name", "polarity_flag"]
+    tables: set[str] = {
+        r["name"] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert "exclusions" in tables  # v5
+    assert {"analyses", "analysis_results"} <= tables  # v6
+
+
+def test_exclusions_keep_history(db: sqlite3.Connection) -> None:
+    """A run and a trace are excluded; a new reason and a restore close the old row, and the
+    history is kept; only the open rows are active."""
+    add_run(db, "", "2025-07-29_002")
+    run_id: int = db.execute("SELECT run_id FROM runs").fetchone()[0]
+    set_exclusion(db, run_id, None, None, True, "noise: anesthetic")
+    set_exclusion(db, run_id, 16000.0, 40.0, True, "noisy trace")
+    set_exclusion(db, run_id, 16000.0, 40.0, True, "noisy trace")  # same reason: no change
+    active: list[sqlite3.Row] = active_exclusions(db, 1)
+    assert [(r["frequency_hz"], r["level_db"], r["reason"]) for r in active] == [
+        (None, None, "noise: anesthetic"),
+        (16000.0, 40.0, "noisy trace"),
+    ]
+    assert active[0]["run_name"] == "2025-07-29_002"
+    set_exclusion(db, run_id, None, None, True, "noise: breathing")  # new reason
+    set_exclusion(db, run_id, 16000.0, 40.0, False)  # restored
+    active = active_exclusions(db, 1)
+    assert [(r["level_db"], r["reason"]) for r in active] == [(None, "noise: breathing")]
+    history: list[tuple] = [
+        (r["level_db"], r["reason"], r["restored_at"] is not None)
+        for r in db.execute("SELECT * FROM exclusions ORDER BY exclusion_id")
+    ]
+    assert history == [
+        (None, "noise: anesthetic", True),
+        (40.0, "noisy trace", True),
+        (None, "noise: breathing", False),
+    ]
+
+
+def test_inconsistent_exclusions_are_refused(db: sqlite3.Connection) -> None:
+    """A frequency needs a level, and a run or trace has one active exclusion."""
+    add_run(db, "", "2025-07-29_002")
+    run_id: int = db.execute("SELECT run_id FROM runs").fetchone()[0]
+    insert: str = (
+        "INSERT INTO exclusions (run_id, frequency_hz, level_db, reason, user, excluded_at) "
+        "VALUES (?, ?, ?, 'r', 'u', '2026-12-11')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(insert, (run_id, 16000.0, None))
+    db.execute(insert, (run_id, None, None))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(insert, (run_id, None, None))
 
 
 def test_resolve_params_most_specific_scope(db: sqlite3.Connection) -> None:

@@ -15,9 +15,16 @@ also have at least relative_prominence x the largest prominence in the window, s
 early bump is not taken for P1. The wave-2 peak that ends the search for N1 must clear the
 noise too.
 
+Peaks are looked for from EDGE_PAD_MS before each window, but only those inside the window
+are accepted: a peak at the very start of a window could not otherwise be seen rising, and
+the next peak would be taken instead.
+
 check_polarity flags a series whose first large deflection after the minimum latency is
 negative, which is what recording leads reversed would give. It only flags; whether to invert
 a subject is decided by hand (the invert parameter).
+
+p1n1_threshold finds two thresholds from the tracked P1-N1 amplitudes: where a Hill fit
+crosses threshold factor x baseline SD, and the lowest level whose P1-N1 reaches it.
 
 This is a separate picker from Analyzer.get_triphasic (peakdetect), which it does not change.
 """
@@ -26,6 +33,10 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.signal import find_peaks
+
+from abrplotting.fit_thresholds import fit_thresholds
+
+EDGE_PAD_MS: float = 0.3  # peaks are looked for this much before a window, to see them rise
 
 
 @dataclass
@@ -123,17 +134,16 @@ def track_p1_n1(
             start, end = min_latency_ms, min_latency_ms + first_window_ms
         else:
             start, end = max(min_latency_ms, previous - before_ms), previous + after_ms
-        window: np.ndarray = np.flatnonzero((t_ms >= start) & (t_ms <= end))
+        window: np.ndarray = np.flatnonzero((t_ms >= start - EDGE_PAD_MS) & (t_ms <= end))
         if len(window) < 3:
             continue
         peaks, properties = find_peaks(wave[window], prominence=noise)
+        inside: np.ndarray = t_ms[window[peaks]] >= start  # the pad only shows the rise
+        peaks, prominences = peaks[inside], properties["prominences"][inside]
         if len(peaks) == 0:
             continue
         if previous is None:  # the highest level: ignore small bumps
-            keep: np.ndarray = (
-                properties["prominences"] >= relative_prominence * properties["prominences"].max()
-            )
-            peaks = peaks[keep]
+            peaks = peaks[prominences >= relative_prominence * prominences.max()]
         p1: int = int(window[peaks[0]])  # the earliest peak that qualifies
         # N1: the lowest point before the next positive peak (wave 2) or the window end
         after: np.ndarray = np.flatnonzero((t_ms > t_ms[p1]) & (t_ms <= t_ms[p1] + n1_window_ms))
@@ -193,3 +203,49 @@ def check_polarity(
     segment: np.ndarray = wave[window] - np.median(wave[window])
     large: np.ndarray = np.flatnonzero(np.abs(segment) >= large_fraction * np.abs(segment).max())
     return bool(segment[large[0]] < 0)
+
+
+def p1n1_threshold(
+    spls: np.ndarray, p1n1_uv: np.ndarray, criterion_uv: float
+) -> tuple[float, bool, float, tuple[np.ndarray, np.ndarray]]:
+    """The thresholds from the P1-N1 amplitudes: where a Hill fit to them crosses the
+    criterion, and the lowest level whose tracked P1-N1 reaches it.
+
+    Levels where no P1 was found count as amplitude 0. The fit is fit_thresholds' (a Hill
+    function, crossing looked for from 1 to 90 dB in 1 dB steps; above 90 dB, or none, gives
+    100). A crossing below the lowest level tested is reported as that level, flagged. The
+    tracked threshold is the more conservative of the two: going down from the highest level,
+    the last level before the first one that does not reach the criterion (a stray noise pick
+    at a lower level does not count); 100 if the highest level does not reach it.
+
+    Parameters
+    ----------
+    spls : np.ndarray
+        the levels, dB SPL
+    p1n1_uv : np.ndarray
+        the P1 - N1 amplitude at each level, µV (NaN where no P1 was found)
+    criterion_uv : float
+        the amplitude a response must reach (threshold factor x baseline SD), µV
+
+    Returns
+    -------
+    tuple[float, bool, float, tuple[np.ndarray, np.ndarray]]
+        the fit threshold (dB SPL); True if it is at or below the lowest level tested; the
+        tracked threshold (dB SPL); and the fitted curve (levels, µV), empty if there were
+        too few levels to fit (the fit threshold is then the tracked one)
+    """
+    amplitudes: np.ndarray = np.nan_to_num(np.asarray(p1n1_uv, dtype=float), nan=0.0)
+    levels: np.ndarray = np.asarray(spls, dtype=float)
+    tracked: float = 100.0
+    for j in np.argsort(levels)[::-1]:  # down from the highest level, to the first failure
+        if amplitudes[j] < criterion_uv:
+            break
+        tracked = float(levels[j])
+    if len(levels) < 3:  # too few levels for a 3-parameter fit
+        return tracked, False, tracked, (np.array([]), np.array([]))
+    threshold, (xs, ys) = fit_thresholds(list(levels), amplitudes, criterion_uv)
+    lowest: float = float(levels.min())
+    curve: tuple[np.ndarray, np.ndarray] = (np.asarray(xs), np.asarray(ys))
+    if threshold < lowest:
+        return lowest, True, tracked, curve
+    return float(threshold), False, tracked, curve

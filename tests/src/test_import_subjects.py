@@ -12,7 +12,11 @@ from pathlib import Path
 import pytest
 
 from abrplotting.database import open_database
-from abrplotting.import_subjects import import_subjects, write_subjects_review
+from abrplotting.import_subjects import (
+    fill_missing_details,
+    import_subjects,
+    write_subjects_review,
+)
 from abrplotting.scan_data import resolve_copies, scan_root
 
 ROOT_NAME: str = "test_root"
@@ -161,3 +165,36 @@ def test_review_not_written_when_empty(tmp_path: Path) -> None:
     """No file is written when every folder has a subject."""
     assert write_subjects_review([], tmp_path) is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_six_digit_date_names_give_the_age(tmp_path: Path) -> None:
+    """A name starting with a 6-digit date (090211-P59-CBA-M-1) gives its age and strain."""
+    root: Path = tmp_path / "root"
+    folder: Path = Path(root, "abr_data", "RuiliABRData", "090211-P59-CBA-M-1")
+    folder.mkdir(parents=True)
+    for ext in ("n", "p", "SPL"):
+        Path(folder, f"20110902-1044-{ext}.txt").write_text(ext)
+    connection: sqlite3.Connection = open_database(tmp_path / "test.sqlite")
+    scan_root(connection, ROOT_NAME, root, "abr_data")
+    import_subjects(connection, {ROOT_NAME: root})
+    row = connection.execute(
+        "SELECT s.age_days, j.strain, j.sex FROM sessions s JOIN subjects j USING (subject_id)"
+    ).fetchone()
+    assert tuple(row) == (59, "CBA", "M")
+    connection.close()
+
+
+def test_fill_missing_details(imported: tuple[sqlite3.Connection, Path, list]) -> None:
+    """Empty ages and strains are filled from the folder names; values already set are kept;
+    a copy folder takes the originals' age."""
+    connection, root, _ = imported
+    connection.execute("UPDATE sessions SET age_days = NULL")
+    connection.execute("UPDATE subjects SET strain = NULL WHERE animal_identifier = 'N019'")
+    connection.execute("UPDATE subjects SET strain = 'hand-set' WHERE animal_identifier = 'CBA15'")
+    filled: dict = fill_missing_details(connection, {ROOT_NAME: root})
+    assert subject_of(connection, N019)[0][1:5:3] == (269, "CBA")
+    assert subject_of(connection, N019_OLD)[0][1] == 269  # a copy folder: the originals' age
+    assert subject_of(connection, CBA15)[0][4] == "hand-set"
+    assert subject_of(connection, TWO_DAYS)[0][1] is None  # two sessions: no single age
+    assert filled["strains"] == 1
+    assert filled["ages"] == 5  # N019, its copy, NF107, CBA15 and EXPOSED

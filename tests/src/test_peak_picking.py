@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from abrplotting.peak_picking import check_polarity, track_p1_n1
+from abrplotting.peak_picking import check_polarity, p1n1_threshold, track_p1_n1
 
 T_MS: np.ndarray = np.arange(0.0, 25.0, 0.01)
 SPLS: np.ndarray = np.array([90.0, 80.0, 70.0, 60.0, 50.0, 40.0, 30.0])  # highest first
@@ -72,3 +72,27 @@ def test_polarity() -> None:
     """A series is flagged when its first large deflection is negative (leads reversed)."""
     assert not check_polarity(T_MS, series(bump=False), SPLS, min_latency_ms=2.2)
     assert check_polarity(T_MS, -series(bump=False), SPLS, min_latency_ms=2.2)
+
+
+def test_p1_at_the_start_of_the_window() -> None:
+    """A P1 just after min_latency_ms is found, not the next peak (run 1347 with 3.5 ms)."""
+    track = track_p1_n1(T_MS, series(bump=False), SPLS, min_latency_ms=p1_latency(90.0) - 0.02)
+    assert track.p1_ms[0] == pytest.approx(p1_latency(90.0), abs=0.03)
+
+
+def test_p1n1_threshold() -> None:
+    """The fit crosses the criterion between the levels around it, and the tracked threshold
+    is the lowest level reaching it; a fit crossing below the lowest level is reported as
+    that level, flagged; no response gives 100 for both."""
+    levels: np.ndarray = np.array([20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0])
+    amps: np.ndarray = np.array([np.nan, np.nan, 0.5, 1.5, 3.0, 4.5, 5.5, 6.0])
+    fit, below, tracked, (xs, ys) = p1n1_threshold(levels, amps, criterion_uv=0.3)
+    assert 30.0 < fit < 40.0 and not below and len(xs) == len(ys) > 0
+    assert tracked == 40.0
+    fit, below, tracked, _ = p1n1_threshold(levels[2:], amps[2:], criterion_uv=0.3)
+    assert (fit, below, tracked) == (40.0, True, 40.0)
+    fit, below, tracked, _ = p1n1_threshold(levels, np.full(8, 0.1), criterion_uv=0.3)
+    assert (fit, below, tracked) == (100.0, False, 100.0)
+    # a stray pick at 20 dB, below a level that fails, does not lower the tracked threshold
+    stray: np.ndarray = np.array([0.5, np.nan, 0.5, 1.5, 3.0, 4.5, 5.5, 6.0])
+    assert p1n1_threshold(levels, stray, criterion_uv=0.3)[2] == 40.0

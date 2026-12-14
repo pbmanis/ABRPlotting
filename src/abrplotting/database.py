@@ -24,16 +24,82 @@ Tables, and what one row is::
                      the most specific scope wins
     results          one analyzed run (one frequency, for tones), with the hash of the
                      parameters used
+    exclusions       one run, or one trace (a level, at a frequency for tones), excluded from
+                     analysis by hand, with the reason, who and when; restoring it sets
+                     restored_at, so the table keeps the history for auditing. Exclusions
+                     belong to the recording, so they hold in every dataset
+    analyses         the saved analysis of one member of a dataset for one stimulus (click or
+                     tone): what it depended on (hashes of the resolved parameters and of the
+                     trace exclusions, to tell when it is out of date), its problems, when and
+                     by which program version. Re-analyzing replaces it
+    analysis_results one run (one frequency, for tones) of a saved analysis: thresholds and
+                     per-level picks; the waveforms are in <results_root>/<dataset>/cache
 
 Dates are ISO text (YYYY-MM-DD). Lists (levels, frequencies, per-level amplitudes) are JSON
 text. Paths are relative: sessions.data_directory to the named data root, runs.folder to the
 session's data directory ("" for the subject folder itself, or e.g. "Click").
 """
 
+import getpass
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
-SCHEMA_VERSION: int = 4
+# the exclusions table (SCHEMA and MIGRATIONS[4])
+EXCLUSIONS_SQL: str = """
+CREATE TABLE exclusions (
+    exclusion_id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(run_id),
+    -- both empty: the whole run; level_db alone: a click trace; both: a tone trace
+    frequency_hz REAL,
+    level_db REAL,
+    reason TEXT NOT NULL,
+    user TEXT NOT NULL,
+    excluded_at TEXT NOT NULL,
+    restored_at TEXT,
+    CHECK (frequency_hz IS NULL OR level_db IS NOT NULL)
+);
+-- one active exclusion of a run or trace (COALESCE, as NULLs are distinct in an index)
+CREATE UNIQUE INDEX one_active_exclusion
+    ON exclusions (run_id, COALESCE(frequency_hz, -1.0), COALESCE(level_db, -1000.0))
+    WHERE restored_at IS NULL;
+"""
+
+# the saved analyses (SCHEMA and MIGRATIONS[5]); analysis_results rows go with their analysis
+ANALYSES_SQL: str = """
+CREATE TABLE analyses (
+    analysis_id INTEGER PRIMARY KEY,
+    dataset_id INTEGER NOT NULL REFERENCES datasets(dataset_id),
+    session_id INTEGER NOT NULL REFERENCES sessions(session_id),
+    stimulus TEXT NOT NULL CHECK (stimulus IN ('click', 'tone')),
+    params_hash TEXT NOT NULL,
+    exclusions_hash TEXT NOT NULL,
+    problems TEXT NOT NULL,  -- JSON list of [run, problem]
+    program_version TEXT NOT NULL,
+    analyzed_at TEXT NOT NULL,
+    UNIQUE (dataset_id, session_id, stimulus)
+);
+CREATE TABLE analysis_results (
+    analysis_id INTEGER NOT NULL REFERENCES analyses(analysis_id) ON DELETE CASCADE,
+    run_id INTEGER NOT NULL REFERENCES runs(run_id),
+    frequency_hz REAL,
+    cache_file TEXT NOT NULL,  -- the waveforms, in <results_root>/<dataset>/cache
+    threshold_db REAL,
+    threshold_p1n1_db REAL,
+    threshold_p1n1_at_or_below INTEGER NOT NULL CHECK (threshold_p1n1_at_or_below IN (0, 1)),
+    threshold_tracked_db REAL,
+    -- JSON lists, one value per level (null where there is none)
+    levels_db TEXT NOT NULL,
+    p1_ms TEXT NOT NULL,
+    n1_ms TEXT NOT NULL,
+    p1n1_uv TEXT NOT NULL,
+    wave1_pn_uv TEXT NOT NULL,
+    excluded_levels TEXT NOT NULL,
+    UNIQUE (analysis_id, run_id, frequency_hz)
+);
+"""
+
+SCHEMA_VERSION: int = 7
 # the SQL that brings a database from each older version to the next; SCHEMA is the latest
 MIGRATIONS: dict[int, str] = {
     1: "ALTER TABLE analysis_params ADD COLUMN estimated_threshold_db REAL;",
@@ -44,10 +110,18 @@ MIGRATIONS: dict[int, str] = {
         "ALTER TABLE analysis_params ADD COLUMN p1_after_ms REAL; "
         "ALTER TABLE analysis_params ADD COLUMN p1_noise_factor REAL;"
     ),
+    4: EXCLUSIONS_SQL,
+    5: ANALYSES_SQL,
+    6: (
+        "ALTER TABLE analysis_params ADD COLUMN average_repeats INTEGER "
+        "CHECK (average_repeats IN (0, 1)); "
+        "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;"
+    ),
 }
 DATABASE_FILE: Path = Path(__file__).resolve().parents[2] / "catalog" / "abr_catalog.sqlite"
 
-SCHEMA: str = """
+SCHEMA: str = (
+    """
 CREATE TABLE subjects (
     subject_id INTEGER PRIMARY KEY,
     animal_identifier TEXT,
@@ -145,6 +219,8 @@ CREATE TABLE analysis_params (
     p1_before_ms REAL,
     p1_after_ms REAL,
     p1_noise_factor REAL,
+    -- 1: average a subject's repeated runs at each frequency (dataset_analysis.average_runs)
+    average_repeats INTEGER CHECK (average_repeats IN (0, 1)),
     UNIQUE (scope, scope_id)
 );
 CREATE UNIQUE INDEX one_default_params ON analysis_params (scope) WHERE scope = 'default';
@@ -162,6 +238,11 @@ CREATE TABLE results (
     analyzed_at TEXT NOT NULL
 );
 """
+    + EXCLUSIONS_SQL
+    + ANALYSES_SQL
+    # the sweeps averaged at each level (JSON list), as MIGRATIONS[6] adds it
+    + "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;\n"
+)
 
 
 def open_database(path: Path | str = DATABASE_FILE) -> sqlite3.Connection:
@@ -290,3 +371,79 @@ def set_param(
             (scope, scope_id, value),
         )
     connection.commit()
+
+
+def set_exclusion(
+    connection: sqlite3.Connection,
+    run_id: int,
+    frequency_hz: float | None,
+    level_db: float | None,
+    excluded: bool,
+    reason: str = "",
+) -> None:
+    """Exclude a run, or one of its traces, from analysis, or restore it.
+
+    Excluding something already excluded with another reason closes the old exclusion and
+    records a new one; with the same reason, nothing changes. Restoring sets restored_at.
+    Nothing is deleted, so the exclusions table keeps the history.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        the catalog database
+    run_id : int
+        the run
+    frequency_hz : float | None
+        the trace's tone frequency; None for a click trace or the whole run
+    level_db : float | None
+        the trace's level (dB SPL); None for the whole run
+    excluded : bool
+        True to exclude, False to restore
+    reason : str, optional
+        why it is excluded, by default "" (not used when restoring)
+    """
+    now: str = datetime.now().isoformat(timespec="seconds")
+    active: sqlite3.Row | None = connection.execute(
+        "SELECT exclusion_id, reason FROM exclusions WHERE run_id = ? AND frequency_hz IS ? "
+        "AND level_db IS ? AND restored_at IS NULL",
+        (run_id, frequency_hz, level_db),
+    ).fetchone()
+    if excluded and active is not None and active["reason"] == reason:
+        return
+    if active is not None:
+        connection.execute(
+            "UPDATE exclusions SET restored_at = ? WHERE exclusion_id = ?",
+            (now, active["exclusion_id"]),
+        )
+    if excluded:
+        connection.execute(
+            "INSERT INTO exclusions (run_id, frequency_hz, level_db, reason, user, excluded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, frequency_hz, level_db, reason, getpass.getuser(), now),
+        )
+    connection.commit()
+
+
+def active_exclusions(connection: sqlite3.Connection, session_id: int) -> list[sqlite3.Row]:
+    """The exclusions in force for a session's runs.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        the catalog database
+    session_id : int
+        the session
+
+    Returns
+    -------
+    list[sqlite3.Row]
+        run_id, run_name, folder, frequency_hz, level_db, reason, user and excluded_at of
+        each active exclusion (level_db None: the whole run), by run, frequency and level
+    """
+    return connection.execute(
+        "SELECT e.run_id, r.run_name, r.folder, e.frequency_hz, e.level_db, e.reason, e.user, "
+        "e.excluded_at FROM exclusions e JOIN runs r USING (run_id) "
+        "WHERE r.session_id = ? AND e.restored_at IS NULL "
+        "ORDER BY r.run_name, e.frequency_hz, e.level_db",
+        (session_id,),
+    ).fetchall()

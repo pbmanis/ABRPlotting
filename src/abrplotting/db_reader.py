@@ -5,9 +5,10 @@ This takes the place of the ABR_Datasets.py entry, the coding sheet and the sett
 plotABRs and ABR_Reader.setup supply, so the existing analysis (plot_data, abr_analyzer)
 runs unchanged on what the database holds.
 
-Runs are read from the folder the catalog records for them (load_abr4_run), not found by
-the reader's own search (characterize_abr_datafiles), which looks for clicks only in Click/
-and tones only in the subject folder.
+Runs are read from the folder the catalog records for them (load_abr4_run for ABR4 text
+files, load_pyabr3_run for pyabr3 .p files), not found by the reader's own search
+(characterize_abr_datafiles), which looks for clicks only in Click/ and tones only in the
+subject folder.
 
 Parameters come from database.resolve_params; those set at no scope take READER_DEFAULTS,
 the values ABR_Reader.setup uses.
@@ -15,6 +16,9 @@ the values ABR_Reader.setup uses.
 
 import sqlite3
 from pathlib import Path
+
+import numpy as np
+from pyabr3.readers import merge_series, read_high_series, read_pyabr3_series
 
 import abrplotting.abr_dataclasses as ABR_DC
 from abrplotting.abr_funcs import ABRFuncs
@@ -36,7 +40,16 @@ READER_DEFAULTS: dict[str, object] = {
     "p1_before_ms": 0.2,
     "p1_after_ms": 0.5,
     "p1_noise_factor": 2.5,
+    # 1: average a subject's repeated runs (dataset_analysis.average_runs); off by default
+    "average_repeats": 0,
 }
+# pyabr3 data are recorded after the amplifier; dividing by its gain gives the voltage at the
+# electrodes (as pyabr3's AnalyzeABR does, amplifier_gain=1e4)
+PYABR3_AMPLIFIER_GAIN: float = 1e4
+# ABR4 saves a run only when it is complete, with this many sweeps at every level
+ABR4_SWEEPS: int = 800
+# a pyabr3 run with fewer repetitions than this fraction of its protocol's is noted
+INCOMPLETE_FRACTION: float = 0.9
 DEV: float = 3.0  # peak-detection deviation, as set in ABR_Reader.setup (not in the database)
 
 
@@ -118,7 +131,8 @@ def load_abr4_run(reader: ABR_Reader, folder: Path, run_name: str, stimulus: str
     """Read one ABR4 run from its folder into the reader, as getClickData or getToneData do.
 
     The waveforms are read with the reader's read_dataset, so filtering, inversion, sample
-    rate and the 25 ms limit are those of the reader.
+    rate and the 25 ms limit are those of the reader. Every level has ABR4_SWEEPS sweeps
+    ("sweeps"): ABR4 saves only complete runs.
 
     Parameters
     ----------
@@ -148,7 +162,10 @@ def load_abr4_run(reader: ABR_Reader, folder: Path, run_name: str, stimulus: str
         if waves is None:
             raise FileNotFoundError(f"{folder!s}: no -p/-n files for {run_name:s}")
         # the files hold the highest level first; getClickData reverses them to match spls
-        reader.clickdata[run_name] = {"waves": waves[::-1], "timebase": timebase, "spls": spls}
+        reader.clickdata[run_name] = {
+            "waves": waves[::-1], "timebase": timebase, "spls": spls,
+            "sweeps": [ABR4_SWEEPS] * len(spls),
+        }  # fmt: skip
         return
     freqs: list[float] = abrf.getFreqs(folder)[run_name]
     reader.tonemaps[run_name] = {"stimtype": "tonepip", "Freqs": freqs, "SPLs": spls}
@@ -165,4 +182,66 @@ def load_abr4_run(reader: ABR_Reader, folder: Path, run_name: str, stimulus: str
                 "waves": waves,
                 "timebase": timebase,
                 "spls": spls,
+                "sweeps": [ABR4_SWEEPS] * len(spls),
             }
+
+
+def load_pyabr3_run(reader: ABR_Reader, folder: Path, run_name: str, stimulus: str) -> str | None:
+    """Read one pyabr3 run into the reader, as pyabr3's AnalyzeABR.read_and_average_abr_files
+    reads it, so analyze_one_subject_run can analyze it like an ABR4 run.
+
+    The series is read and averaged by pyabr3.readers.read_pyabr3_series, filtered with the
+    reader's hpf and lpf. An interleaved plateau run is merged with the
+    Interleaved_plateau_High runs of its date ("average": levels in both, weighted by their
+    repetitions). The data are divided by PYABR3_AMPLIFIER_GAIN to give the voltage at the
+    electrodes, and inverted if the reader's invert is set. The repetitions found at each
+    level are kept as "sweeps".
+
+    Parameters
+    ----------
+    reader : ABR_Reader
+        from make_reader
+    folder : Path
+        the folder holding the run's files
+    run_name : str
+        the run as the catalog names it: the date for clicks ("2024-11-13"), the date and
+        series index for interleaved plateau runs ("2025-03-19_001")
+    stimulus : str
+        "click" (into reader.clickdata) or "tone" (into reader.tonemapdata, by frequency)
+
+    Returns
+    -------
+    str | None
+        a note when a level has fewer than INCOMPLETE_FRACTION of the repetitions the
+        protocol asked for (a run stopped early), otherwise None
+    """
+    date, _, index = run_name.partition("_")
+    series_index: int | None = int(index) if index else None
+    waves, timebase, metadata = read_pyabr3_series(
+        folder, date, series_index, high_pass_filter=reader.hpf, low_pass_filter=reader.lpf
+    )
+    if series_index is not None:  # an interleaved plateau run: merge its High runs
+        high = read_high_series(
+            folder, date, high_pass_filter=reader.hpf, low_pass_filter=reader.lpf
+        )
+        waves, timebase, metadata = merge_series((waves, timebase, metadata), high)
+    waves = waves / PYABR3_AMPLIFIER_GAIN
+    if reader.invert:
+        waves = -waves
+    t_ms: np.ndarray = np.asarray(timebase) * 1000.0  # the stimulus at 1 ms, as in ABR4 runs
+    spls: list[float] = list(metadata["levels"])  # ascending, the order of waves
+    reader.sample_freq = float(metadata["sample_rate"])
+    found: list[int] = list(metadata["reps_found"])  # per level, in the order of spls
+    if stimulus == "click":
+        reader.clickdata[run_name] = {
+            "waves": waves[:, 0, :], "timebase": t_ms, "spls": spls, "sweeps": found
+        }  # fmt: skip
+    else:
+        reader.tonemapdata[run_name] = {
+            float(freq): {"waves": waves[:, k, :], "timebase": t_ms, "spls": spls, "sweeps": found}
+            for k, freq in enumerate(metadata["frequencies"])
+        }
+    asked: int = int(metadata["nreps"])
+    if min(found) < INCOMPLETE_FRACTION * asked:
+        return f"incomplete: {min(found):d} to {max(found):d} of {asked:d} repetitions per level"
+    return None

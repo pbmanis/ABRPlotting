@@ -21,6 +21,9 @@ Also set from the folder name:
 
 The parsed date is not used: session dates come from the run files.
 
+fill_missing_details fills ages and strains still empty for subjects already imported (e.g.
+after a fix to the folder-name parsing), without changing any value already set.
+
 Folders that cannot be parsed, and copy folders whose originals belong to more than one
 subject, keep an empty subject and are written to subjects_review_<date-time>.csv beside
 the database.
@@ -138,6 +141,77 @@ def import_subjects(
     return review
 
 
+def fill_missing_details(connection: sqlite3.Connection, root_paths: dict[str, Path]) -> dict:
+    """Fill session ages and subject strains that are empty, from the folder names.
+
+    For subjects already imported, e.g. after a fix to catalog_abrs.get_metadata. Only empty
+    values are filled; nothing set (by an import or by hand) is changed. As in
+    import_subjects: a folder holding original runs is parsed (its age is used when it holds
+    a single session; a strain or line name parsed as the identifier is the strain if no
+    other was found), and a folder holding only copies takes the age of the originals'
+    sessions.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        the catalog database
+    root_paths : dict[str, Path]
+        data root name -> where it is mounted (from load_data_roots)
+
+    Returns
+    -------
+    dict
+        "ages": sessions given an age; "strains": subjects given a strain
+    """
+    filled: dict = {"ages": 0, "strains": 0}
+    folders: list[sqlite3.Row] = connection.execute(
+        "SELECT s.data_root, s.data_directory, MIN(s.subject_id) AS subject_id, "
+        "COUNT(DISTINCT s.session_id) AS n_sessions, SUM(r.copy_of IS NULL) > 0 AS has_originals "
+        "FROM sessions s JOIN runs r USING (session_id) WHERE s.subject_id IS NOT NULL "
+        "GROUP BY s.data_root, s.data_directory "
+        "ORDER BY has_originals DESC, s.data_root, s.data_directory"
+    ).fetchall()
+    for folder in folders:
+        where: tuple[str, str] = (folder["data_root"], folder["data_directory"])
+        if folder["has_originals"]:
+            try:
+                md = get_metadata(
+                    Path(folder["data_directory"]).name,
+                    filepath=Path(root_paths[folder["data_root"]], folder["data_directory"]),
+                )
+            except ValueError:
+                continue
+            age_days: int | None = md.Age if folder["n_sessions"] == 1 else None
+            strain: str | None = md.Strain
+            if md.Animal_identifier is not None and NOT_ANIMAL_IDS.match(md.Animal_identifier):
+                strain = strain or md.Animal_identifier
+            if strain is not None:
+                filled["strains"] += connection.execute(
+                    "UPDATE subjects SET strain = ? WHERE subject_id = ? AND strain IS NULL",
+                    (strain, folder["subject_id"]),
+                ).rowcount
+        else:
+            ages: set[int | None] = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT DISTINCT os.age_days FROM sessions s JOIN runs r USING (session_id) "
+                    "JOIN runs o ON o.run_id = r.copy_of "
+                    "JOIN sessions os ON os.session_id = o.session_id "
+                    "WHERE s.data_root = ? AND s.data_directory = ?",
+                    where,
+                )
+            }
+            age_days = ages.pop() if len(ages) == 1 else None
+        if age_days is not None:
+            filled["ages"] += connection.execute(
+                "UPDATE sessions SET age_days = ? "
+                "WHERE data_root = ? AND data_directory = ? AND age_days IS NULL",
+                (age_days, *where),
+            ).rowcount
+    connection.commit()
+    return filled
+
+
 def write_subjects_review(review: list[tuple[str, str]], folder: Path) -> Path | None:
     """Write the folders left without a subject to a new CSV file.
 
@@ -173,8 +247,10 @@ def main() -> None:
     n_before: int = connection.execute("SELECT COUNT(*) FROM subjects").fetchone()[0]
     review: list[tuple[str, str]] = import_subjects(connection, load_data_roots())
     n_added: int = connection.execute("SELECT COUNT(*) FROM subjects").fetchone()[0] - n_before
+    filled: dict = fill_missing_details(connection, load_data_roots())
     connection.close()
     print(f"added {n_added:d} subjects; {len(review):d} folders left without a subject")
+    print(f"filled {filled['ages']:d} empty session ages and {filled['strains']:d} empty strains")
     review_file: Path | None = write_subjects_review(review, args.db.parent)
     if review_file is not None:
         print(f"folders to review: {review_file!s}")
