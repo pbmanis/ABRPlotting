@@ -27,6 +27,9 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8.4", "ruff", "mypy"]
+docs = [
+    "sphinx>=9.2.0",
+]
 
 [project.scripts]
 abrp = "abrplotting.plotABRs:main"
