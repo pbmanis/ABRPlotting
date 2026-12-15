@@ -38,6 +38,18 @@ Analysis
 .. automodule:: abrplotting.peak_picking
    :members:
 
+Detection methods
+-----------------
+
+.. automodule:: abrplotting.detectors
+   :members:
+
+.. automodule:: abrplotting.detectors.tracker
+   :members:
+
+.. automodule:: abrplotting.detectors.abra
+   :members:
+
 Plots
 -----
 

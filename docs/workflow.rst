@@ -90,8 +90,8 @@ Click a subject. Four docks fill in:
     * Clicks: wave 1 P1-N1 amplitude against level.
     * Tones: thresholds against frequency, the fit solid and the tracked dashed.
 **Parameters**
-    Every analysis setting for this subject, and where its value comes from (session,
-    subject, dataset, or the program's default).
+    Every analysis setting for this subject, with its unit and where its value comes from
+    (run, session, subject, dataset, the program's default, or the run's data).
 **Log**
     Messages and problems.
 
@@ -99,7 +99,14 @@ Use **Plot options** in the toolbar to change how the waveforms are drawn:
 
 * superimposed or side by side;
 * which threshold is marked (both, the fit only, or the tracked only);
-* the time range (0-10 ms, 0-12 ms, or one you type in).
+* the time range (-1 to 10 ms, -1 to 12 ms, or one you type in), in ms from the stimulus
+  onset, with the 1 ms of baseline before the stimulus;
+* the Y scale (±1 to ±10 µV per row, ±2 µV by default, or Auto);
+* a dashed line at the Minimum Latency (*Markers › Minimum latency line*), to see where P1
+  is first looked for.
+
+Drag the voltage scale bar wherever it helps; right-click it to switch to a ruler for
+measuring amplitudes.
 
 Exported PDFs follow the same options.
 
@@ -159,18 +166,37 @@ traces.
 The PDFs follow the button.
 
 
+Choosing the analysis method
+----------------------------
+
+A dataset is analyzed with the **P1/N1 tracker** unless you choose **ABRA (machine
+learning)** in the toolbar's **Analysis method** list, with the dataset (or one of its
+subjects) selected; then press **Analyze**. The tracker's saved analysis is kept, so you can
+switch back and forth to compare the two. With ABRA:
+
+* the waveforms also show waves II-V and their troughs, at the levels ABRA counts as
+  responses;
+* the column titles and the IO plot add ABRA's own threshold (*ML*, dotted in the IO plot);
+* the Parameters dock lists ABRA's settings. They are ABRA's own; leave them unless you have
+  a reason (changing one asks you to confirm).
+
+See :ref:`abra` for how ABRA works, and :doc:`installation` to install it.
+
+
 5. Adjust the analysis parameters
 ---------------------------------
 
-The **Parameters** dock lists every setting for the selected subject. Hover over (or
-right-click) a parameter's name for what it does. To change one:
+The **Parameters** dock lists every setting for the selected subject. Right-click a
+setting's name for what it does. To change one:
 
-#. Double-click its value.
-#. Type the new value, and choose where it applies:
+#. Click its value. A dialog opens just above it.
+#. Type the new value (or choose True or False), and choose where it applies:
 
-   * the **session** (this recording);
+   * the **session** (this recording day);
    * the **subject**;
-   * the whole **dataset**.
+   * the whole **dataset**;
+   * for a Latency Reference, its **run** or the **dataset**; ABRA's settings apply to the
+     **dataset** only.
 
    The most specific setting wins. Leave the value empty to clear it at that scope, so the
    next scope's value (or the program's default) applies again.
@@ -181,11 +207,15 @@ press **Analyze** to redo the whole dataset.
 
 The most common adjustments:
 
-``invert``
-    Set it to 1 for a subject marked ``[?Polarity]`` whose waveforms are upside down.
-``min_latency_ms``
+Invert (``invert``)
+    Set it to True for a subject marked ``[?Polarity]`` whose waveforms are upside down.
+Minimum Latency (``min_latency_ms``)
     Raise it if P1 is picked on an early bump (the stimulus artifact, or the cochlear
-    microphonic).
+    microphonic). It is measured from the stimulus onset; turn on *Plot options › Markers ›
+    Minimum latency line* to see it on the waveforms.
+Latency Reference (``latency_reference_ms``)
+    Normally taken from each run's data. Set it for a run (or the dataset) only if the
+    stimulus onset in the recording is known to differ.
 ``p1_first_window_ms``, ``p1_before_ms``, ``p1_after_ms``
     How far P1 is looked for at the highest level, and how far it may move from one level
     to the next.
@@ -200,15 +230,15 @@ All parameters are listed in :ref:`parameters`.
 **Reversed polarity.**
 Each click run is checked after analysis. If the first large deflection after
 ``min_latency_ms`` is negative, the subject is marked ``[?Polarity]`` and the Parameters dock
-says *upside down?* for that run. Look at the waveforms; if they are inverted, set
-``invert`` to 1 for the session or subject.
+says *Upside down?* for that run. Look at the waveforms; if they are inverted, set Invert to
+True for the session or subject.
 
 
 6. Average repeated runs (optional)
 -----------------------------------
 
 When a subject was recorded more than once with the same stimulus, the runs can be
-averaged. To turn averaging on, set ``average_repeats`` to 1 for the dataset (or for one
+averaged. To turn averaging on, set Average Repeats to True for the dataset (or for one
 subject) in the Parameters dock. Averaging is then done as follows:
 
 * At each frequency (each click run, for clicks), the included runs are averaged level by
@@ -237,12 +267,16 @@ averaging, the runs an average stands for.
 **Clicks**
     * Wave 1 P1-N1 amplitude against level: one thin line per run, and each group's mean.
     * The thresholds of each group: the fit threshold (filled, red median) and the tracked
-      threshold (open, magenta median).
+      threshold (open, magenta median); with ABRA, also ABRA's own ML threshold
+      (half-filled, gold median).
 **Tones**
     Thresholds against frequency for each group: one thin line per run, the group mean ±
-    SEM of the fit threshold (solid), and the group mean of the tracked threshold (dashed).
+    SEM of the fit threshold (solid), and the group mean of the tracked threshold (dashed);
+    with ABRA, also the group mean of its ML threshold (dotted).
 
-The title says how many excluded subjects are not shown. Group colors, markers and order
+The title names the analysis method and says how many excluded subjects are not shown. To
+compare ABRA's ML threshold with the tracker's thresholds, switch the **Analysis method**
+between the two (each method's saved analysis is kept). Group colors, markers and order
 come from ``config/plot_styles.toml``. The summaries update as soon as you exclude or include
 something.
 
