@@ -9,7 +9,7 @@ resolution-markers = [
 
 [[package]]
 name = "abrplotting"
-version = "2026.12.9.0"
+version = "2026.12.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "h5py" },

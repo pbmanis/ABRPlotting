@@ -17,7 +17,11 @@ from PyQt6 import QtCore, QtTest, QtWidgets  # noqa: E402
 from abrplotting.database import open_database  # noqa: E402
 from abrplotting.dataset_analysis import RESULT_COLUMNS, LevelSeries, save_analysis  # noqa: E402
 from abrplotting.gui.main_window import (  # noqa: E402
+    HASH_CHARS,
+    HELP_COLUMNS,
+    HELP_ROLE,
     MEMBER_ROLE,
+    PARAM_ROLE,
     MainWindow,
     ScaleBar,
     TraceCurve,
@@ -151,13 +155,15 @@ def test_tree_marks_excluded(window: MainWindow) -> None:
 
 
 def parameter_rows(main: MainWindow) -> dict[str, tuple[str, str]]:
-    """Parameter -> (value, scope) as the Parameters dock shows them."""
+    """Parameter (its column; the name shown for a polarity row) -> (value, scope) as the
+    Parameters dock shows them."""
+    table: QtWidgets.QTableWidget = main.params_table
     return {
-        main.params_table.item(r, 0).text(): (
-            main.params_table.item(r, 1).text(),
-            main.params_table.item(r, 2).text(),
+        (table.item(r, 0).data(PARAM_ROLE) or table.item(r, 0).text()): (
+            table.item(r, 1).text(),
+            table.item(r, 3).text(),
         )
-        for r in range(main.params_table.rowCount())
+        for r in range(table.rowCount())
     }
 
 
@@ -169,15 +175,34 @@ def test_selecting_shows_parameters(window: MainWindow) -> None:
     expected: dict[str, tuple[str, str]] = {
         "fit_index": ("4", "subject"),
         "hpf_hz": ("300.0", "dataset"),
-        "invert": ("1", "dataset"),
+        "invert": ("True", "dataset"),
         "lpf_hz": ("3000.0", "dataset"),
         "min_latency_ms": ("0.0", "default (program)"),
         "p1_after_ms": ("0.5", "default (program)"),
         "p1_noise_factor": ("2.5", "default (program)"),
         "max_dur_ms": ("", "not set"),
-        "polarity 20241113-1315": ("upside down?", "polarity check"),
+        "average_repeats": ("False", "default (program)"),
+        "Polarity 20241113-1315": ("Upside down?", "polarity check"),
     }
     assert {name: rows[name] for name in expected} == expected
+
+
+def test_parameter_order_and_units(window: MainWindow) -> None:
+    """The rows are grouped: acquisition settings with the polarity check and Invert, then
+    the thresholds, the P1 picker, and Scale and V Scale last; each with its unit."""
+    window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
+    table: QtWidgets.QTableWidget = window.params_table
+    names: list[str] = [table.item(r, 0).text() for r in range(table.rowCount())]
+    assert names[:4] == ["Average Repeats", "Sample Rate", "Polarity 20241113-1315", "Invert"]
+    assert names[4:9] == [
+        "LPF", "HPF", "Click Threshold", "Tone Threshold", "Click Threshold (Visual)",
+    ]  # fmt: skip
+    assert names[-2:] == ["Scale", "V Scale"]
+    units: dict[str, str] = {names[r]: table.item(r, 2).text() for r in range(len(names))}
+    assert (units["LPF"], units["Click Threshold"], units["Minimum Latency"]) == (
+        "Hz", "× SD", "ms",
+    )  # fmt: skip
+    assert units["Click Threshold (Visual)"] == "dB SPL"
 
 
 def test_save_parameter(window: MainWindow, tmp_path: Path) -> None:
@@ -186,8 +211,10 @@ def test_save_parameter(window: MainWindow, tmp_path: Path) -> None:
     window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
     window.save_parameter("min_latency_ms", "3.5", "session")
     assert parameter_rows(window)["min_latency_ms"] == ("3.5", "session")
-    window.save_parameter("invert", "0", "subject")
-    assert parameter_rows(window)["invert"] == ("0", "subject")
+    window.save_parameter("invert", "False", "subject")
+    assert parameter_rows(window)["invert"] == ("False", "subject")
+    window.save_parameter("invert", "0", "subject")  # booleans are True or False
+    assert "not True or False" in window.log.toPlainText()
     connection: sqlite3.Connection = sqlite3.connect(tmp_path / "catalog.sqlite")
     assert connection.execute(
         "SELECT min_latency_ms FROM analysis_params WHERE scope = 'session' AND scope_id = 1"
@@ -247,6 +274,25 @@ def test_database_dock_shows_tables(window: MainWindow) -> None:
         table.rowCount() == window.connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
     )
     assert table.editTriggers() == QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers
+
+
+def test_database_dock_shortens_hashes(window: MainWindow, tmp_path: Path) -> None:
+    """The hash columns show only their last HASH_CHARS characters."""
+    params_hash: str = "0123456789abcdef0123456789abcdef"
+    window.connection.execute(
+        "INSERT INTO analyses (dataset_id, session_id, stimulus, params_hash, exclusions_hash, "
+        "problems, program_version, analyzed_at) VALUES (1, 1, 'click', ?, ?, '[]', 'test', "
+        "'2026-12-15')",
+        (params_hash, "f" * 32),
+    )
+    window.connection.commit()
+    window.db_table_box.setCurrentText("analyses")
+    window.show_db_table()
+    table: QtWidgets.QTableWidget = window.db_table
+    headers: list[str] = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert table.item(0, headers.index("params_hash")).text() == params_hash[-HASH_CHARS:]
+    assert table.item(0, headers.index("exclusions_hash")).text() == "f" * HASH_CHARS
+    assert table.item(0, headers.index("stimulus")).text() == "click"
 
 
 def test_tone_io_one_line_per_subject(window: MainWindow) -> None:
@@ -494,15 +540,51 @@ def test_tree_marks_polarity(window: MainWindow) -> None:
     assert items["CBA_F_N003_p27_NT"].toolTip(0).startswith("Excluded: only 4 levels")
 
 
-def test_parameter_tooltips(window: MainWindow) -> None:
-    """Each parameter's name explains what it does; its value says how to change it."""
+def test_parameter_help(window: MainWindow) -> None:
+    """Right-clicking a parameter's name shows what it does, wrapped at HELP_COLUMNS; the
+    values have no help and no hover tooltip; From keeps its scope tooltip."""
     window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
-    table = window.params_table
+    table: QtWidgets.QTableWidget = window.params_table
     rows: dict[str, int] = {table.item(r, 0).text(): r for r in range(table.rowCount())}
-    assert "P1 is looked for" in table.item(rows["min_latency_ms"], 0).toolTip()
-    assert "not used" in table.item(rows["scale"], 0).toolTip()
-    assert table.item(rows["hpf_hz"], 1).toolTip().endswith("Double-click to change.")
-    assert "reversed" in table.item(rows["polarity 20241113-1315"], 0).toolTip()
+    assert "P1 is never looked for" in table.item(rows["Minimum Latency"], 0).data(HELP_ROLE)
+    assert "reversed" in table.item(rows["Polarity 20241113-1315"], 0).data(HELP_ROLE)
+    assert table.item(rows["HPF"], 0).toolTip() == ""
+    assert table.item(rows["HPF"], 1).toolTip() == ""
+    assert table.item(rows["HPF"], 3).toolTip().startswith("Where the value comes from")
+    window.show()
+    value_cell: QtCore.QRect = table.visualItemRect(table.item(rows["Scale"], 1))
+    window.show_parameter_help(value_cell.center())  # a value: nothing
+    assert not window.help_popup.isVisible()
+    name_cell: QtCore.QRect = table.visualItemRect(table.item(rows["Scale"], 0))
+    window.show_parameter_help(name_cell.center())
+    assert window.help_popup.isVisible()
+    lines: list[str] = window.help_popup.text().split("\n")
+    assert len(lines) > 1 and max(len(line) for line in lines) <= HELP_COLUMNS
+    assert window.help_popup.text().startswith("Amplitude scale factor")
+    window.help_popup.hide()
+
+
+def test_parameter_dialog_above_value(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clicking a value opens its dialog just above it (below it when there is no room
+    above), so the value stays visible; clicking the name does not open it."""
+    window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
+    window.show()
+    table: QtWidgets.QTableWidget = window.params_table
+    rows: dict[str, int] = {table.item(r, 0).text(): r for r in range(table.rowCount())}
+    opened: list[QtCore.QRect] = []
+
+    def record(dialog: QtWidgets.QDialog) -> int:
+        opened.append(dialog.geometry())  # as asked for (the offscreen platform shifts it)
+        return QtWidgets.QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QtWidgets.QDialog, "exec", record)
+    window.edit_parameter(rows["Tone Threshold"], 0)
+    assert opened == []
+    window.edit_parameter(rows["Tone Threshold"], 1)
+    cell: QtCore.QRect = table.visualItemRect(table.item(rows["Tone Threshold"], 1))
+    top: QtCore.QPoint = table.viewport().mapToGlobal(cell.topLeft())
+    assert len(opened) == 1
+    assert opened[0].bottom() < top.y() or opened[0].top() >= top.y() + cell.height()
 
 
 def test_toolbar_font(window: MainWindow) -> None:

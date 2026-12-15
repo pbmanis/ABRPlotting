@@ -99,7 +99,109 @@ CREATE TABLE analysis_results (
 );
 """
 
-SCHEMA_VERSION: int = 7
+# schema 8 (MIGRATIONS[7], also run on a new database by SCHEMA): analysis methods side by
+# side, a run scope for parameters, and the latency reference, speaker distance and ABRA
+# parameters. Tables whose constraints change are rebuilt with foreign keys off, so the
+# rebuilt analyses keep their analysis_results rows.
+SCHEMA_8_SQL: str = """
+PRAGMA foreign_keys = OFF;
+BEGIN;
+-- scope 'run' added (scope_id is then the run_id), and the new parameters
+CREATE TABLE analysis_params_8 (
+    param_id INTEGER PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('default', 'dataset', 'subject', 'session', 'run')),
+    scope_id INTEGER CHECK ((scope = 'default') = (scope_id IS NULL)),
+    hpf_hz REAL,
+    lpf_hz REAL,
+    max_dur_ms REAL,
+    min_latency_ms REAL,
+    sample_rate_hz REAL,
+    invert INTEGER CHECK (invert IN (0, 1)),
+    scale REAL,
+    vscale REAL,
+    fit_index INTEGER,
+    click_threshold_factor REAL,
+    tone_threshold_factor REAL,
+    estimated_threshold_db REAL,  -- a threshold judged by eye, where one was recorded
+    -- the P1/N1 picker (peak_picking.track_p1_n1): P1 is looked for at the highest level
+    -- from min_latency_ms for p1_first_window_ms, then at each lower level from p1_before_ms
+    -- before to p1_after_ms after the previous P1; peaks must reach p1_noise_factor x SD
+    p1_first_window_ms REAL,
+    p1_before_ms REAL,
+    p1_after_ms REAL,
+    p1_noise_factor REAL,
+    -- 1: average a subject's repeated runs at each frequency (dataset_analysis.average_runs)
+    average_repeats INTEGER CHECK (average_repeats IN (0, 1)),
+    -- the electrical stimulus onset in the trace (ms); times are measured from it. Empty:
+    -- worked out from each run's data
+    latency_reference_ms REAL,
+    -- speaker to ear (free field); the acoustic delay is shown, not subtracted
+    speaker_distance_cm REAL,
+    -- ABRA (dataset scope only): 1 to give it the filtered traces; its fixed settings, in
+    -- points of its 244-point, 10 ms trace
+    abra_filter INTEGER CHECK (abra_filter IN (0, 1)),
+    abra_sigma_points REAL,
+    abra_peak_spacing_points INTEGER,
+    abra_trough_spacing_points INTEGER,
+    abra_start_points INTEGER,
+    abra_n_peaks INTEGER,
+    abra_response_cutoff REAL,  -- a level is a response above this probability (0-1)
+    UNIQUE (scope, scope_id)
+);
+INSERT INTO analysis_params_8 (
+    param_id, scope, scope_id, hpf_hz, lpf_hz, max_dur_ms, min_latency_ms, sample_rate_hz,
+    invert, scale, vscale, fit_index, click_threshold_factor, tone_threshold_factor,
+    estimated_threshold_db, p1_first_window_ms, p1_before_ms, p1_after_ms, p1_noise_factor,
+    average_repeats
+)
+SELECT
+    param_id, scope, scope_id, hpf_hz, lpf_hz, max_dur_ms, min_latency_ms, sample_rate_hz,
+    invert, scale, vscale, fit_index, click_threshold_factor, tone_threshold_factor,
+    estimated_threshold_db, p1_first_window_ms, p1_before_ms, p1_after_ms, p1_noise_factor,
+    average_repeats
+FROM analysis_params;
+DROP TABLE analysis_params;
+ALTER TABLE analysis_params_8 RENAME TO analysis_params;
+CREATE UNIQUE INDEX one_default_params ON analysis_params (scope) WHERE scope = 'default';
+-- one saved analysis per member, stimulus and method, so the methods can be compared
+CREATE TABLE analyses_8 (
+    analysis_id INTEGER PRIMARY KEY,
+    dataset_id INTEGER NOT NULL REFERENCES datasets(dataset_id),
+    session_id INTEGER NOT NULL REFERENCES sessions(session_id),
+    stimulus TEXT NOT NULL CHECK (stimulus IN ('click', 'tone')),
+    method TEXT NOT NULL DEFAULT 'tracker',  -- the detection method (detectors.DETECTORS)
+    params_hash TEXT NOT NULL,
+    exclusions_hash TEXT NOT NULL,
+    problems TEXT NOT NULL,  -- JSON list of [run, problem]
+    program_version TEXT NOT NULL,
+    analyzed_at TEXT NOT NULL,
+    UNIQUE (dataset_id, session_id, stimulus, method)
+);
+INSERT INTO analyses_8 (
+    analysis_id, dataset_id, session_id, stimulus, params_hash, exclusions_hash, problems,
+    program_version, analyzed_at
+)
+SELECT
+    analysis_id, dataset_id, session_id, stimulus, params_hash, exclusions_hash, problems,
+    program_version, analyzed_at
+FROM analyses;
+DROP TABLE analyses;
+ALTER TABLE analyses_8 RENAME TO analyses;
+-- a method's own threshold (ABRA: its classifier's) and its other output (JSON)
+ALTER TABLE analysis_results ADD COLUMN threshold_ml_db REAL;
+ALTER TABLE analysis_results ADD COLUMN extra TEXT;
+-- every subject of a dataset is analyzed with the same method
+ALTER TABLE datasets ADD COLUMN analysis_method TEXT NOT NULL DEFAULT 'tracker';
+-- the speaker was 5 cm from the nose for every dataset so far
+UPDATE analysis_params SET speaker_distance_cm = 5.0 WHERE scope = 'dataset';
+INSERT INTO analysis_params (scope, scope_id, speaker_distance_cm)
+SELECT 'dataset', dataset_id, 5.0 FROM datasets
+WHERE dataset_id NOT IN (SELECT scope_id FROM analysis_params WHERE scope = 'dataset');
+COMMIT;
+PRAGMA foreign_keys = ON;
+"""
+
+SCHEMA_VERSION: int = 8
 # the SQL that brings a database from each older version to the next; SCHEMA is the latest
 MIGRATIONS: dict[int, str] = {
     1: "ALTER TABLE analysis_params ADD COLUMN estimated_threshold_db REAL;",
@@ -117,6 +219,7 @@ MIGRATIONS: dict[int, str] = {
         "CHECK (average_repeats IN (0, 1)); "
         "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;"
     ),
+    7: SCHEMA_8_SQL,
 }
 DATABASE_FILE: Path = Path(__file__).resolve().parents[2] / "catalog" / "abr_catalog.sqlite"
 
@@ -242,6 +345,7 @@ CREATE TABLE results (
     + ANALYSES_SQL
     # the sweeps averaged at each level (JSON list), as MIGRATIONS[6] adds it
     + "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;\n"
+    + SCHEMA_8_SQL
 )
 
 

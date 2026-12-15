@@ -572,10 +572,17 @@ def analysis_hashes(
         included: they are applied when an analysis is loaded. Nor is average_repeats:
         averages are made when an analysis is loaded. ANALYSIS_FORMAT is included
     """
+    # bug fixed 2026-12-15: speaker_distance_cm (schema 8) is shown for reference, not used
+    # by the analysis, so setting it must not make every saved analysis stale
+    # params: list = sorted(
+    #     (name, value)
+    #     for name, (value, _) in resolve_params(connection, session_id, dataset_id).items()
+    #     if name != "average_repeats"
+    # )
     params: list = sorted(
         (name, value)
         for name, (value, _) in resolve_params(connection, session_id, dataset_id).items()
-        if name != "average_repeats"
+        if name not in ("average_repeats", "speaker_distance_cm")
     )
     traces: list[tuple] = [
         tuple(row)

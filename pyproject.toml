@@ -1,6 +1,6 @@
 [project]
 name = "abrplotting"
-version = "2026.12.9.0"
+version = "2026.12.15.0"
 description = "Analysis and plotting of ABR data from pyabr3 and ABR4 (matlab)"
 readme = "README.md"
 license = "MIT"

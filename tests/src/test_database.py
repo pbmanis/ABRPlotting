@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from abrplotting import database
 from abrplotting.database import (
     SCHEMA_VERSION,
     active_exclusions,
@@ -179,18 +180,96 @@ def test_run_is_not_its_own_copy(db: sqlite3.Connection) -> None:
         db.execute("UPDATE runs SET copy_of = run_id, copy_check = 'identical'")
 
 
+def write_version_1(path: Path) -> None:
+    """A version 1 database: the analysis_params columns of version 1 (one default row), runs,
+    datasets (one dataset) and sessions, as far as the migrations need them."""
+    connection: sqlite3.Connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE analysis_params (param_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, "
+        "scope_id INTEGER, hpf_hz REAL, lpf_hz REAL, max_dur_ms REAL, min_latency_ms REAL, "
+        "sample_rate_hz REAL, invert INTEGER, scale REAL, vscale REAL, fit_index INTEGER, "
+        "click_threshold_factor REAL, tone_threshold_factor REAL, UNIQUE (scope, scope_id))"
+    )
+    connection.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, run_name TEXT)")
+    connection.execute("CREATE TABLE datasets (dataset_id INTEGER PRIMARY KEY, name TEXT)")
+    connection.execute("CREATE TABLE sessions (session_id INTEGER PRIMARY KEY)")
+    connection.execute("INSERT INTO analysis_params (scope) VALUES ('default')")
+    connection.execute("INSERT INTO datasets (dataset_id, name) VALUES (1, 'Reggie_CBA_Age')")
+    connection.execute("PRAGMA user_version = 1")
+    connection.commit()
+    connection.close()
+
+
+def test_version_7_database_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Version 8 keeps the saved analyses (as the 'tracker' method) and their results, lets a
+    second method be saved beside them, adds the run scope and the new parameters and
+    columns, and sets the speaker distance (5 cm) on every dataset."""
+    path: Path = tmp_path / "v7.sqlite"
+    write_version_1(path)
+    monkeypatch.setattr(database, "SCHEMA_VERSION", 7)
+    connection: sqlite3.Connection = open_database(path)  # migrated to version 7 only
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    connection.execute("INSERT INTO datasets (dataset_id, name) VALUES (2, 'Tessa_FVB')")
+    connection.execute("INSERT INTO sessions (session_id) VALUES (1)")
+    connection.execute("INSERT INTO runs (run_id, run_name) VALUES (1, '20230124-1145')")
+    connection.execute(
+        "INSERT INTO analysis_params (scope, scope_id, min_latency_ms) VALUES ('dataset', 1, 2.2)"
+    )
+    connection.execute(
+        "INSERT INTO analyses (analysis_id, dataset_id, session_id, stimulus, params_hash, "
+        "exclusions_hash, problems, program_version, analyzed_at) "
+        "VALUES (1, 1, 1, 'click', 'p', 'e', '[]', 'v', '2026-12-15')"
+    )
+    connection.execute(
+        "INSERT INTO analysis_results (analysis_id, run_id, cache_file, "
+        "threshold_p1n1_at_or_below, levels_db, p1_ms, n1_ms, p1n1_uv, wave1_pn_uv, "
+        "excluded_levels) VALUES (1, 1, 'c', 0, '[]', '[]', '[]', '[]', '[]', '[]')"
+    )
+    connection.commit()
+    connection.close()
+    monkeypatch.undo()
+    connection = open_database(path)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 8
+    assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert tuple(connection.execute("SELECT analysis_id, method FROM analyses").fetchone()) == (
+        1, "tracker",
+    )  # fmt: skip
+    assert connection.execute("SELECT COUNT(*) FROM analysis_results").fetchone()[0] == 1
+    connection.execute(
+        "INSERT INTO analyses (dataset_id, session_id, stimulus, method, params_hash, "
+        "exclusions_hash, problems, program_version, analyzed_at) "
+        "VALUES (1, 1, 'click', 'abra', 'p', 'e', '[]', 'v', '2026-12-15')"
+    )  # the same member and stimulus, another method
+    distances: dict[int, float] = {
+        row[0]: row[1]
+        for row in connection.execute(
+            "SELECT scope_id, speaker_distance_cm FROM analysis_params WHERE scope = 'dataset'"
+        )
+    }
+    assert distances == {1: 5.0, 2: 5.0}
+    assert connection.execute(
+        "SELECT min_latency_ms FROM analysis_params WHERE scope = 'dataset' AND scope_id = 1"
+    ).fetchone()[0] == pytest.approx(2.2)  # unchanged here; shifted with the reference (v9)
+    methods: list[str] = [r[0] for r in connection.execute("SELECT analysis_method FROM datasets")]
+    assert methods == ["tracker", "tracker"]
+    set_param(connection, "run", 7, "latency_reference_ms", 1.034)
+    assert connection.execute(
+        "SELECT latency_reference_ms FROM analysis_params WHERE scope = 'run' AND scope_id = 7"
+    ).fetchone()[0] == pytest.approx(1.034)
+    results: list[str] = [
+        r["name"] for r in connection.execute("PRAGMA table_info(analysis_results)")
+    ]
+    assert results[-2:] == ["threshold_ml_db", "extra"]
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO analysis_params (scope) VALUES ('default')")  # still one
+
+
 def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
     """A version 1 database gains the estimated_threshold_db (v2), polarity_flag (v3) and
     picker setting (v4) columns, keeping its rows."""
     path: Path = tmp_path / "v1.sqlite"
-    connection: sqlite3.Connection = sqlite3.connect(path)
-    connection.execute("CREATE TABLE analysis_params (param_id INTEGER PRIMARY KEY, scope TEXT)")
-    connection.execute("CREATE TABLE runs (run_id INTEGER PRIMARY KEY, run_name TEXT)")
-    connection.execute("INSERT INTO analysis_params (scope) VALUES ('default')")
-    connection.execute("PRAGMA user_version = 1")
-    connection.commit()
-    connection.close()
-    connection = open_database(path)
+    write_version_1(path)
+    connection: sqlite3.Connection = open_database(path)
     assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     row: sqlite3.Row = connection.execute(
         "SELECT scope, estimated_threshold_db FROM analysis_params"
@@ -199,7 +278,12 @@ def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
     params: list[str] = [
         r["name"] for r in connection.execute("PRAGMA table_info(analysis_params)")
     ]
-    assert params[-5:] == [
+    # bug fixed 2026-12-15: schema 8 adds columns after average_repeats
+    # assert params[-5:] == [
+    #     "p1_first_window_ms", "p1_before_ms", "p1_after_ms", "p1_noise_factor", "average_repeats"
+    # ]
+    first: int = params.index("p1_first_window_ms")
+    assert params[first : first + 5] == [
         "p1_first_window_ms", "p1_before_ms", "p1_after_ms", "p1_noise_factor", "average_repeats"
     ]  # fmt: skip
     columns: list[str] = [r["name"] for r in connection.execute("PRAGMA table_info(runs)")]

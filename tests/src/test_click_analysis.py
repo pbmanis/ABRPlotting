@@ -155,7 +155,9 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     # the run's waveforms and peaks, for the stacks: P1 at 90 dB as in the baseline latmap
     run: LevelSeries = next(r for r in click_runs if r.subject == "CBA_F_N000_p18_NT")
     assert run.waves_uv.shape == (15, 1250) and run.excluded
-    assert run.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
+    # bug fixed 2026-12-15: 2.7611 came from the linspace time base; exact samples: 2.76
+    # assert run.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
+    assert run.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
     assert run.n1_ms[-1] > run.p1_ms[-1]
     assert not results["trace_excluded"].any()
     # a trace excluded by hand: re-analyzed (that subject only), the trace is kept and
@@ -187,7 +189,9 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     again: LevelSeries = click_runs[0]
     assert again.excluded_levels.tolist() == [True] + [False] * 14
     assert np.isnan(again.p1_ms[0]) and np.isnan(again.p1n1_uv[0])
-    assert again.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
+    # bug fixed 2026-12-15: 2.7611 came from the linspace time base; exact samples: 2.76
+    # assert again.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
+    assert again.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
     assert results["trace_excluded"].tolist() == [spl == run.spls[0] for spl in results["spl"]]
 
 

@@ -214,6 +214,16 @@ def test_abr4_sample_freq_by_date(run: str, expected: float) -> None:
     assert abr4_sample_freq(run) == expected
 
 
+def test_time_base_is_one_sample_per_period(abr4_dir: Path) -> None:
+    """The time base starts at 0 and steps exactly 1/fs (no linspace stretch)."""
+    reader: ABR_Reader = _make_reader(abr4_dir)
+    reader.getClickData(select=[RUN], directory="subject")
+    tb: np.ndarray = reader.clickdata[RUN]["timebase"]
+    assert tb[0] == 0.0
+    assert np.allclose(np.diff(tb), 1000.0 / FS, rtol=0.0, atol=1e-12)
+    assert tb[-1] == pytest.approx((len(tb) - 1) * 1000.0 / FS, abs=1e-9)
+
+
 def test_half_rate_run_time_base(tmp_path: Path) -> None:
     """A run dated in the half-rate period is read at 50 kHz: the burst appears at 10 ms."""
     run: str = "20230503-1057"

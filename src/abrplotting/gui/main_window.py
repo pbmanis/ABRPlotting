@@ -59,6 +59,7 @@ import argparse
 import sqlite3
 import sys
 import tempfile
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -112,6 +113,32 @@ SCAN_SUBDIR: str = "abr_data"  # the directory scanned on each data root
 MEMBER_ROLE: int = QtCore.Qt.ItemDataRole.UserRole  # tree items: (dataset, session_id)
 EXCLUDED_COLOR: str = "#9E9E9E"
 INTEGER_PARAMS: tuple[str, ...] = ("invert", "fit_index")  # parameters edited as integers
+BOOLEAN_PARAMS: tuple[str, ...] = ("invert", "average_repeats")  # shown as True/False (1/0)
+PARAM_ROLE: int = QtCore.Qt.ItemDataRole.UserRole  # Parameters name cells: the column
+HELP_ROLE: int = QtCore.Qt.ItemDataRole.UserRole + 1  # Parameters name cells: the help text
+HELP_COLUMNS: int = 40  # the right-click help is wrapped at this many characters
+HASH_CHARS: int = 10  # the Database dock shows the last this many characters of a hash
+# the Parameters dock's rows, in order: parameter -> (name shown, unit). The polarity check
+# of each click run follows sample_rate_hz; parameters not listed come before scale.
+PARAMETER_LABELS: dict[str, tuple[str, str]] = {
+    "average_repeats": ("Average Repeats", ""),
+    "sample_rate_hz": ("Sample Rate", "Hz"),
+    "invert": ("Invert", ""),
+    "lpf_hz": ("LPF", "Hz"),
+    "hpf_hz": ("HPF", "Hz"),
+    "click_threshold_factor": ("Click Threshold", "× SD"),
+    "tone_threshold_factor": ("Tone Threshold", "× SD"),
+    "estimated_threshold_db": ("Click Threshold (Visual)", "dB SPL"),
+    "min_latency_ms": ("Minimum Latency", "ms"),
+    "p1_first_window_ms": ("P1 Window, Highest Level", "ms"),
+    "p1_before_ms": ("P1 Window Start, Lower Levels", "ms"),
+    "p1_after_ms": ("P1 Window End, Lower Levels", "ms"),
+    "p1_noise_factor": ("P1 Prominence", "× SD"),
+    "max_dur_ms": ("Trace Duration", "ms"),
+    "fit_index": ("Fit Index", ""),
+    "scale": ("Scale", ""),
+    "vscale": ("V Scale", ""),
+}
 PROGRAM_DEFAULT: str = "default (program)"  # the scope shown for db_reader.READER_DEFAULTS
 # subject colors in the tree, (light, dark) for the light and dark system appearance
 SUBJECT_COLORS: dict[str, tuple[str, str]] = {
@@ -122,7 +149,7 @@ SUBJECT_COLORS: dict[str, tuple[str, str]] = {
 POLARITY_TIP: str = (
     "?Polarity: in at least one click run the first large deflection is negative, so the "
     "recording leads may have been reversed. Check the waveforms; if they are upside down, "
-    "set invert to 1 in Parameters (double-click its value)."
+    "set Invert to True in Parameters (click its value)."
 )
 STALE_TIP: str = (
     "Stale: the saved analysis is out of date (a parameter or a trace exclusion changed since, "
@@ -132,19 +159,24 @@ STALE_TIP: str = (
 PARAMETER_HELP: dict[str, str] = {
     "hpf_hz": "High-pass filter cutoff (Hz) applied to the waveforms before analysis.",
     "lpf_hz": "Low-pass filter cutoff (Hz) applied to the waveforms before analysis.",
-    "invert": "1 flips the waveforms upside down (for recordings made with the leads "
-    "reversed); 0 leaves them as recorded.",
-    "min_latency_ms": "Earliest time (ms from the start of the trace) at which P1 is looked "
-    "for at the highest level. Raise it if P1 is picked on an early bump. Also the start of "
-    "the polarity check.",
-    "p1_first_window_ms": "At the highest level, P1 is looked for from min_latency_ms for "
-    "this long (ms).",
-    "p1_before_ms": "At each lower level, P1 is looked for from this long (ms) before the "
-    "previous level's P1 ...",
-    "p1_after_ms": "... to this long (ms) after it. Larger values let P1 move later between "
-    "levels, but may pick a later wave near threshold.",
-    "p1_noise_factor": "A peak counts as P1 (or the wave-2 peak that ends the N1 search) only "
-    "if its prominence is at least this many baseline SDs.",
+    "invert": "True flips the waveforms upside down (for recordings made with the leads "
+    "reversed); False leaves them as recorded.",
+    "min_latency_ms": "P1 is never looked for earlier than this time (ms from the start of "
+    "the trace), at any level. Raise it if P1 is picked on an early bump. The polarity "
+    "check also starts here.",
+    "p1_first_window_ms": "At the highest level only, P1 is looked for from Minimum Latency "
+    "to Minimum Latency plus this value (ms). P1 is the earliest peak there whose prominence "
+    "is at least P1 Prominence x the baseline SD and at least 25% of the largest prominence "
+    "in the window.",
+    "p1_before_ms": "At each lower level, the P1 window starts this long (ms) before the P1 "
+    "found at the nearest higher level that had one, but never before Minimum Latency. "
+    "Example: previous P1 at 1.50 ms, 0.2 ms: the window starts at 1.30 ms.",
+    "p1_after_ms": "At each lower level, the P1 window ends this long (ms) after the P1 found "
+    "at the nearest higher level that had one. Example: previous P1 at 1.50 ms, 0.5 ms: the "
+    "window ends at 2.00 ms. Latency grows as the level falls, so this is normally larger "
+    "than P1 Window Start; too large a value may reach wave 2 near threshold.",
+    "p1_noise_factor": "A peak counts as P1 (or as the wave-2 peak that ends the N1 search) "
+    "only if its prominence is at least this many baseline SDs (baseline: 20-25 ms).",
     "click_threshold_factor": "Threshold criterion for clicks: a response must reach this "
     "many baseline SDs (P1-N1 amplitude; also the old P-P method).",
     "tone_threshold_factor": "Threshold criterion for tones: a response must reach this "
@@ -161,9 +193,10 @@ PARAMETER_HELP: dict[str, str] = {
     "data). Stored; not used by the current analysis.",
     "fit_index": "Index of the first level used in the old IO fit, from the experiment's "
     "configuration. Stored; not used by the current analysis.",
-    "average_repeats": "1 averages the subject's repeated runs at each frequency, weighted by "
-    "their sweeps (excluded runs and traces left out); the average replaces the runs in the "
-    "summaries. 0 (the default) keeps the runs separate. Changing it does not re-analyze.",
+    "average_repeats": "True averages the subject's repeated runs at each frequency, weighted "
+    "by their sweeps (excluded runs and traces left out); the average replaces the runs in "
+    "the summaries. False (the default) keeps the runs separate. Changing it does not "
+    "re-analyze.",
 }
 # bug fixed 2026-12-11: the waveform columns fit the dock; no minimum width or scrolling
 # COLUMN_WIDTH: int = 150  # minimum width (pixels) of a waveform column; the dock scrolls
@@ -746,13 +779,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.summary_holder: QtWidgets.QWidget = QtWidgets.QWidget()
         self.summary_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self.summary_holder)
         self.io_plot: pg.PlotWidget = pg.PlotWidget()
-        self.params_table: QtWidgets.QTableWidget = QtWidgets.QTableWidget(0, 3)
-        self.params_table.setHorizontalHeaderLabels(["Parameter", "Value", "From"])
+        self.params_table: QtWidgets.QTableWidget = QtWidgets.QTableWidget(0, 4)
+        self.params_table.setHorizontalHeaderLabels(["Parameter", "Value", "Unit", "From"])
         self.params_table.horizontalHeader().setStretchLastSection(True)
         self.params_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.params_table.cellDoubleClicked.connect(self.edit_parameter)
+        self.params_table.cellClicked.connect(self.edit_parameter)
         self.params_table.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.params_table.customContextMenuRequested.connect(self.show_parameter_help)
+        # a parameter's help (right-click its name): dark text on light, in any appearance;
+        # it closes on the next click
+        self.help_popup: QtWidgets.QLabel = QtWidgets.QLabel(self, QtCore.Qt.WindowType.Popup)
+        self.help_popup.setStyleSheet(
+            "QLabel { background: #FFFDE7; color: #000000; border: 1px solid #616161; "
+            "padding: 6px; font-size: 12pt; }"
+        )
         self.log: QtWidgets.QPlainTextEdit = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
         # the catalog's tables, read-only: a table picker, Refresh, and the rows
@@ -828,7 +868,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_db_table(self) -> None:
         """Show the rows of the table chosen in the Database dock, read from the catalog
-        opened read-only (the rows cannot be edited here). Sorted by clicking a column."""
+        opened read-only (the rows cannot be edited here). Sorted by clicking a column.
+        Hashes (columns ending in _hash) show only their last HASH_CHARS characters."""
         name: str = self.db_table_box.currentText()
         if name == "":
             return
@@ -847,8 +888,11 @@ class MainWindow(QtWidgets.QMainWindow):
         table.setColumnCount(len(columns))
         table.setRowCount(len(rows))
         table.setHorizontalHeaderLabels(columns)
+        hashes: set[int] = {c for c, column in enumerate(columns) if column.endswith("_hash")}
         for r, row in enumerate(rows):
             for c, value in enumerate(row):
+                if c in hashes and isinstance(value, str):
+                    value = value[-HASH_CHARS:]
                 item: QtWidgets.QTableWidgetItem = QtWidgets.QTableWidgetItem()
                 # numbers as numbers, so they sort by value
                 item.setData(
@@ -995,33 +1039,56 @@ class MainWindow(QtWidgets.QMainWindow):
         params: dict[str, tuple[object, str]] = resolve_params(
             self.connection, session_id, dataset_id
         )
-        rows: list[tuple[str, str, str]] = []
-        for name in sorted(self.parameter_names()):
+        # bug fixed 2026-12-15: the rows were alphabetical (related parameters apart), showed
+        # column names, booleans as 0/1 and no units
+        # rows: list[tuple[str, str, str]] = []
+        # for name in sorted(self.parameter_names()):
+        order: list[str] = [name for name in PARAMETER_LABELS if name not in ("scale", "vscale")]
+        order += [name for name in self.parameter_names() if name not in PARAMETER_LABELS]
+        order += ["scale", "vscale"]
+        # rows: (column or None for a polarity row, name shown, value, unit, from, help)
+        rows: list[tuple[str | None, str, str, str, str, str]] = []
+        for name in order:
+            if name not in self.parameter_names():
+                continue
+            value: object = ""
+            source: str = "not set"
             if name in params:
-                rows.append((name, f"{params[name][0]!s}", params[name][1]))
+                value, source = params[name]
             elif name in READER_DEFAULTS:
-                rows.append((name, f"{READER_DEFAULTS[name]!s}", PROGRAM_DEFAULT))
-            else:
-                rows.append((name, "", "not set"))
-        for run in self.connection.execute(
-            "SELECT run_name, polarity_flag FROM runs WHERE session_id = ? AND stimulus = 'click' "
-            "ORDER BY run_name",
-            (session_id,),
-        ):
-            outcome: str = {None: "not checked", 0: "ok", 1: "upside down?"}[run["polarity_flag"]]
-            rows.append((f"polarity {run['run_name']:s}", outcome, "polarity check"))
+                value, source = READER_DEFAULTS[name], PROGRAM_DEFAULT
+            if name in BOOLEAN_PARAMS and value != "" and value is not None:
+                value = bool(value)
+            label, unit = PARAMETER_LABELS.get(name, (name, ""))
+            rows.append((name, label, f"{value!s}", unit, source, PARAMETER_HELP.get(name, "")))
+            if name == "sample_rate_hz":  # the polarity check of each click run comes next
+                for run in self.connection.execute(
+                    "SELECT run_name, polarity_flag FROM runs WHERE session_id = ? "
+                    "AND stimulus = 'click' ORDER BY run_name",
+                    (session_id,),
+                ):
+                    outcome: str = {None: "Not checked", 0: "OK", 1: "Upside down?"}[
+                        run["polarity_flag"]
+                    ]
+                    rows.append(
+                        (
+                            None,
+                            f"Polarity {run['run_name']:s}",
+                            outcome,
+                            "",
+                            "polarity check",
+                            POLARITY_TIP.split(": ", 1)[1],
+                        )
+                    )
         self.params_table.setRowCount(len(rows))
-        for row, values in enumerate(rows):
-            name: str = values[0]
-            if name.startswith("polarity "):
-                tips: tuple[str, str, str] = (POLARITY_TIP.split(": ", 1)[1],) * 3
-            else:
-                help_text: str = PARAMETER_HELP.get(name, "")
-                tips = (help_text, f"{help_text}\n\nDouble-click to change.", SCOPE_TIP)
-            for column, text in enumerate(values):
+        for row, (name, *texts, help_text) in enumerate(rows):
+            for column, text in enumerate(texts):
                 cell: QtWidgets.QTableWidgetItem = QtWidgets.QTableWidgetItem(text)
-                cell.setToolTip(tips[column])
                 self.params_table.setItem(row, column, cell)
+            self.params_table.item(row, 0).setData(PARAM_ROLE, name)
+            self.params_table.item(row, 0).setData(HELP_ROLE, help_text)
+            if name is not None:
+                self.params_table.item(row, 3).setToolTip(SCOPE_TIP)
         self.params_table.resizeColumnsToContents()
 
     def parameter_names(self) -> list[str]:
@@ -1033,30 +1100,44 @@ class MainWindow(QtWidgets.QMainWindow):
         ]
 
     def show_parameter_help(self, position: QtCore.QPoint) -> None:
-        """Show what the right-clicked parameter does, as a tooltip at the mouse."""
+        """Show what the right-clicked parameter (or polarity check) does, in a popup at the
+        mouse, wrapped at HELP_COLUMNS characters. Only the name column has help."""
         item: QtWidgets.QTableWidgetItem | None = self.params_table.itemAt(position)
-        if item is None:
+        if item is None or item.column() != 0:
             return
-        tip: str = self.params_table.item(item.row(), 0).toolTip()
+        tip: str = item.data(HELP_ROLE) or ""
         if tip:
-            QtWidgets.QToolTip.showText(
-                self.params_table.viewport().mapToGlobal(position), tip, self.params_table
+            self.help_popup.setText(
+                textwrap.fill(
+                    tip, width=HELP_COLUMNS, break_long_words=False, break_on_hyphens=False
+                )
             )
+            self.help_popup.adjustSize()
+            self.help_popup.move(self.params_table.viewport().mapToGlobal(position))
+            self.help_popup.show()
 
     def edit_parameter(self, row: int, column: int) -> None:
-        """Ask for a new value of the double-clicked parameter, and the scope to save it at."""
+        """Ask for a new value of the clicked parameter value, and the scope to save it at.
+        The dialog opens just above the value, so the value stays visible."""
         dataset, session_id = self.selected()
-        name: str = self.params_table.item(row, 0).text()
-        if session_id is None or name not in self.parameter_names():
-            return  # the polarity rows are not parameters
+        name: str | None = self.params_table.item(row, 0).data(PARAM_ROLE)
+        if column != 1 or session_id is None or name not in self.parameter_names():
+            return  # only the values; the polarity rows are not parameters
         subject_id: int | None = self.connection.execute(
             "SELECT subject_id FROM sessions WHERE session_id = ?", (session_id,)
         ).fetchone()[0]
         dialog: QtWidgets.QDialog = QtWidgets.QDialog(self)
-        dialog.setWindowTitle(f"Set {name:s}")
+        dialog.setWindowTitle(f"Set {self.params_table.item(row, 0).text():s}")
         form: QtWidgets.QFormLayout = QtWidgets.QFormLayout(dialog)
-        value: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self.params_table.item(row, 1).text())
-        form.addRow("Value (empty: clear)", value)
+        current: str = self.params_table.item(row, 1).text()
+        if name in BOOLEAN_PARAMS:
+            choice: QtWidgets.QComboBox = QtWidgets.QComboBox()
+            choice.addItems(["True", "False", ""])
+            choice.setCurrentText(current)
+            form.addRow("Value (empty: clear)", choice)
+        else:
+            value: QtWidgets.QLineEdit = QtWidgets.QLineEdit(current)
+            form.addRow("Value (empty: clear)", value)
         scope: QtWidgets.QComboBox = QtWidgets.QComboBox()
         scope.addItems(["session", "subject", "dataset"] if subject_id else ["session", "dataset"])
         form.addRow("Applies to", scope)
@@ -1067,8 +1148,21 @@ class MainWindow(QtWidgets.QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
+        # the dialog's contents (setGeometry places them exactly, not the title bar) end just
+        # above the value cell, or start below it when the title bar would leave the screen
+        dialog.adjustSize()
+        cell: QtCore.QRect = self.params_table.visualItemRect(self.params_table.item(row, 1))
+        top: QtCore.QPoint = self.params_table.viewport().mapToGlobal(cell.topLeft())
+        screen: QtCore.QRect = self.screen().availableGeometry()
+        title_px: int = self.style().pixelMetric(QtWidgets.QStyle.PixelMetric.PM_TitleBarHeight)
+        y: int = top.y() - dialog.height()
+        if y - title_px < screen.top():
+            y = top.y() + cell.height() + title_px
+        x: int = max(screen.left(), min(top.x(), screen.right() - dialog.width()))
+        dialog.setGeometry(x, y, dialog.width(), dialog.height())
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
-            self.save_parameter(name, value.text(), scope.currentText())
+            text: str = choice.currentText() if name in BOOLEAN_PARAMS else value.text()
+            self.save_parameter(name, text, scope.currentText())
 
     def save_parameter(self, name: str, text: str, scope: str) -> None:
         """Save a parameter for the selected subject at a scope (session, subject or dataset),
@@ -1084,9 +1178,14 @@ class MainWindow(QtWidgets.QMainWindow):
             "session", "subject" or "dataset"
         """
         dataset, session_id = self.selected()
+        if name in BOOLEAN_PARAMS and text.strip().lower() not in ("true", "false", ""):
+            self.write_log(f"{name:s}: '{text:s}' is not True or False; not saved.")
+            return
         try:
             value: float | int | None = None
-            if text.strip() != "":
+            if name in BOOLEAN_PARAMS and text.strip() != "":
+                value = int(text.strip().lower() == "true")
+            elif text.strip() != "":
                 value = int(float(text)) if name in INTEGER_PARAMS else float(text)
         except ValueError:
             self.write_log(f"{name:s}: '{text:s}' is not a number; not saved.")
@@ -1102,7 +1201,8 @@ class MainWindow(QtWidgets.QMainWindow):
         }[scope]
         set_param(self.connection, scope, scope_id, name, value)
         self.write_log(
-            f"{name:s} = {value!s} saved for the {scope:s}"
+            f"{name:s} = {bool(value) if name in BOOLEAN_PARAMS else value!s} saved for the "
+            f"{scope:s}"
             if value is not None
             else f"{name:s} cleared for the {scope:s}"
         )

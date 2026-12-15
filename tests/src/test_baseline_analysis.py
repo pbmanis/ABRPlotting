@@ -49,9 +49,14 @@ PPIO_UV: list[float] = [
 ]  # fmt: skip
 P1_FIRST: list[int] = [132, 428, 161, 238, 242, 154, 149, 146, 144, 142, 141, 140, 139, 140, 138]
 N1_FIRST: list[int] = [205, 509, 206, 334, 318, 188, 177, 174, 172, 171, 170, 168, 170, 171, 168]
+# bug fixed 2026-12-15: the recorded latencies came from the linspace time base (each step
+# npoints/(npoints-1) x 1/fs); the exact time base puts them on the 0.02 ms (50 kHz) samples
+# LATMAP_MS: list[float] = [
+#     4.7619, 4.8419, 3.0812, 2.9812, 2.9212, 2.8812, 2.8412, 2.8211, 2.8011, 2.7811, 2.8011,
+#     2.7611,
+# ]  # fmt: skip
 LATMAP_MS: list[float] = [
-    4.7619, 4.8419, 3.0812, 2.9812, 2.9212, 2.8812, 2.8412, 2.8211, 2.8011, 2.7811, 2.8011,
-    2.7611,
+    4.76, 4.84, 3.08, 2.98, 2.92, 2.88, 2.84, 2.82, 2.80, 2.78, 2.80, 2.76,
 ]  # fmt: skip
 
 pytestmark = pytest.mark.skipif(not ABR_ROOT.is_dir(), reason="ABR data volume not mounted")

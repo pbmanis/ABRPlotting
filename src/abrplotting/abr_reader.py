@@ -591,7 +591,10 @@ class ABR_Reader:
         # npoints = len(posf[cnames[0]])
         pn_waves: np.ndarray = read_pn_pair(pos_file, neg_file, spllist)
         npoints = pn_waves.shape[1]
-        tb = np.linspace(0, npoints * (1./self.sample_freq) * 1000.0, npoints)
+        # bug fixed 2026-12-15: linspace made each step npoints/(npoints-1) x 1/fs (about
+        # 3 us too long by 25 ms); the time base is exactly one sample per 1/fs
+        # tb = np.linspace(0, npoints * (1./self.sample_freq) * 1000.0, npoints)
+        tb = np.arange(npoints) * (1000.0 / self.sample_freq)
         if np.max(tb) > 25.0:
             u = np.where(tb < 25.0)
             tb = tb[u]
