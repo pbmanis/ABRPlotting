@@ -1,5 +1,5 @@
-
 import numpy as np
+
 
 class ABRWriter:
     def __init__(self, dataset, waves, filename, freqs, spls, fileindex=None):
@@ -22,9 +22,7 @@ class ABRWriter:
         twaves = waves.T
         abr_filename = "ABR-{0:s}-{1:4s}".format(dataset["stimtype"], filename[8:12])
         if dataset["stimtype"] == "tonepip":
-            abr_filename = abr_filename + (
-                "{0:06d}".format(dataset["Freqs"][fileindex])
-            )
+            abr_filename = abr_filename + ("{0:06d}".format(dataset["Freqs"][fileindex]))
         abr_filename = abr_filename + ".dat"  # give name an extension
         np.savetxt(abr_filename, twaves, delimiter="\t ", newline="\r\n")
         header = self.make_header(filename, fileindex)

@@ -8,6 +8,7 @@ import seaborn as sns
 
 from abrplotting.catalog_abrs import CATALOG_FILE
 
+
 def get_dirs(row, datatype="click", plot_info=None, nplots: int = 1, plot_index: int = 0):
     """get the data set directories for this row that have the data type
 
@@ -55,6 +56,7 @@ def get_dirs(row, datatype="click", plot_info=None, nplots: int = 1, plot_index:
         plot_index=plot_index,
     )
     return dirs, plot_info, IO_DF
+
 
 def analyze_from_excel(
     datasets=["Tessa_NF107"], agerange=(20, 150), datatype: str = "click", group: str = "WT"
@@ -127,6 +129,7 @@ def analyze_from_excel(
             fo4filename = Path(top_directory, "ClickIOOverlay.pdf")
             mpl.savefig(fo4filename)
     mpl.show()
+
 
 def plot_click_io_from_excel(
     datasets: list,

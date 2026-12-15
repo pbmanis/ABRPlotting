@@ -1,14 +1,14 @@
 """PlotABRs
 
 Plot ABR data from our matlab program. This relies on an excel file
-to specify experiments (ABRs.xlsx). 
+to specify experiments (ABRs.xlsx).
 The directory for each subject is expected to be named in a
 way that identifies the subject and experimental group(s). This allows us to
-make plots that correctly assign each subject with markers and labels. 
+make plots that correctly assign each subject with markers and labels.
 However, not everyone did this in a consistent manner.
 
 Organization of ABRs.xlsx file includes:
-Dataset: This column refers to the dataset (may be the person who did the experiments, 
+Dataset: This column refers to the dataset (may be the person who did the experiments,
 or a subset of their experiments, or a particular set of experiments).
 Subject: This column refers to the subject (mouse) that was tested. Not all mice have a Subject ID.
 Treatment: This column refers to the treatment group (e.g., WT, KO, etc.)
@@ -21,7 +21,7 @@ data that is in the notebook/file notes and whether I am using the data or not.
 
 
 The "codefile" may have further information that links the subjects to their treatment if
-the study is blinded. 
+the study is blinded.
 In this case, we need to cross-reference the codefile Animal_ID (renamed here to Subject) with the
 Animal_identifier, and the DataDirectory in ABRS.xlsx.
 Also, this assigns the "Group" field.
@@ -641,8 +641,8 @@ def do_clicks(
             if pd.isnull(s):
                 sm = "o"
             else:
-                if s.find('::'):
-                    sr = s.replace('::', ';')
+                if s.find("::"):
+                    sr = s.replace("::", ";")
                 else:
                     sr = s
                 # print(smarkers.keys(), s, sr)
@@ -708,17 +708,17 @@ def do_clicks(
     leghandles = []
     for strain in clickIODF.Strain.unique():
         for group in sorted(clickIODF.Group.unique()):
-            if strain.find('::'):
-                sr = s.replace('::', ';')
+            if strain.find("::"):
+                sr = s.replace("::", ";")
             else:
                 sr = s
                 # print(smarkers.keys(), s, sr)
-            sm = configuration['plot_symbols'][sr]
+            sm = configuration["plot_symbols"][sr]
             l = mlines.Line2D(
                 [],
                 [],
                 color=configuration["plot_colors"][group],
-                marker=sm, # configuration["plot_symbols"][strain],
+                marker=sm,  # configuration["plot_symbols"][strain],
                 linestyle="None",
                 label=f"{group:s} {strain:s}",
             )

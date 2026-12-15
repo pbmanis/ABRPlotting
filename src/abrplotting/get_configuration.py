@@ -1,9 +1,9 @@
 from pathlib import Path
 import pyqtgraph as pg
 import pprint
+
 PP = pprint.PrettyPrinter(indent=4)
 from pyqtgraph import configfile as pgconfigfile
-
 
 
 def get_configuration(configfile: str = "experiments.cfg"):
@@ -27,13 +27,13 @@ def get_configuration(configfile: str = "experiments.cfg"):
     """
 
     abspath = Path().absolute()
-    if abspath.name == 'nb':
+    if abspath.name == "nb":
         abspath = Path(*abspath.parts[:-1])
     cpath = Path(Path().absolute(), "config", configfile)
     print("Attempting to read Configfile: ", configfile)
     if not cpath.is_file():
         raise FileNotFoundError("No config file found, expected in the top-level config directory")
-    
+
     try:
         config = pgconfigfile.readConfigFile(cpath)
     except Exception as e:
@@ -42,10 +42,10 @@ def get_configuration(configfile: str = "experiments.cfg"):
     experiments = config["experiments"]
     print("    get_configuration: Successfully read config file from: ", cpath)
 
-
     datasets = list(experiments.keys())
     validate_configuration(experiments, datasets)
     return datasets, experiments
+
 
 def validate_configuration(experiments, datasets):
     """validate_configuration : validate the configuration file
@@ -77,27 +77,21 @@ def validate_configuration(experiments, datasets):
         "coding_level",
         "NWORKERS",
         "excludeIVs",
-
         "stats_filename",
         "statistical_comparisons",
-        
         "plot_order",
         "plot_colors",
         "ylims",
-        
         "spike_measures",
         "rmtau_measures",
         "FI_measures",
-        
         "group_by",
         "group_map",
         "group_legend_map",
         "secondary_group_by",
-        
         "data_inclusion_criteria",
-        "protocol_durations", # this might be optional
+        "protocol_durations",  # this might be optional
         "protocols",
-
     ]
     for dataset in datasets:
         if dataset not in experiments:
@@ -108,17 +102,13 @@ def validate_configuration(experiments, datasets):
         for keyvalue in required_keys:
             if keyvalue not in experiments[dataset]:
                 missing_keys.append(keyvalue)
-        
-
 
         if len(missing_keys) > 0:
             PP.pprint(experiments[dataset])
-            print(f"\n{'='*80:s}\nConfiguration file for dataset '{dataset}' is missing the following entries ")
+            print(
+                f"\n{'=' * 80:s}\nConfiguration file for dataset '{dataset}' is missing the following entries "
+            )
             for keyvalue in missing_keys:
                 print(f"    {keyvalue}")
-            raise ValueError(
-                    f"Dataset '{dataset}' has missing entries - please fix!"
-                )
-    print("    validate_configuration: Configuration file is valid")    
-            
-    
+            raise ValueError(f"Dataset '{dataset}' has missing entries - please fix!")
+    print("    validate_configuration: Configuration file is valid")

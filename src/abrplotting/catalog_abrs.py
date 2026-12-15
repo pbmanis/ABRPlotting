@@ -128,7 +128,7 @@ def find_ABR4_runs(f):
 
     prots = ""
     if f.name not in ["Click", "Tones", "Interleaved_plateau"]:
-       prots += get_ABR4_runs(f)
+        prots += get_ABR4_runs(f)
     else:
         if f.name in ["Click", "Tones"]:
             prots += get_ABR4_runs(f)
@@ -156,7 +156,7 @@ def get_runs(f):
     prots += find_ABR4_runs(Path(f, "Tone"))
     prots += find_ABR4_runs(Path(f, "Interleaved_plateau"))
     return prots
-    
+
 
 def parse_date(text, f):
     refile = None
@@ -203,7 +203,7 @@ def get_metadata(dirname, filepath=None):
     # before splitting string on underscores and spaces, change some designators
     # used by some personnel to a standard format
     dirname = dirname.lower()
-    if not dirname.startswith("glyt2"): # if not a glyt2, then replace - with _ at start of name
+    if not dirname.startswith("glyt2"):  # if not a glyt2, then replace - with _ at start of name
         # bug fixed 2026-12-10: the date was taken as the first 8 characters, so with a
         # 6-digit date ("090211-p59-cba-m-1") the age stayed joined to it and was not found;
         # find the date's length (mm-dd-yyyy, or 6 to 8 digits) instead; names that do not
@@ -323,7 +323,7 @@ def get_metadata(dirname, filepath=None):
                 if gt in genotypes:
                     md.Genotype = gt.upper()
                 else:
-                    if gt.startswith('x'):
+                    if gt.startswith("x"):
                         gt = gt[1:]
                     md.Cross = gt.upper()  # not a genotype, probably a cross.
                 break

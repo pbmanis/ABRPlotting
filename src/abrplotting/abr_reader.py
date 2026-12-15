@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+
 # bug fixed 2026-12-10: only used by the date rule, which moved to pyabr3.readers.abr4
 # from datetime import date, datetime
 from pathlib import Path
@@ -17,12 +18,12 @@ from abrplotting.get_configuration import get_configuration
 from abrplotting.abr_funcs import ABRFuncs
 from abrplotting.catalog_abrs import CATALOG_FILE
 import abrplotting.make_colormaps as make_colormaps
+
 # bug fixed 2026-12-09: unused import; pyabr3 imports its own "src" package, which collides with ours
 # import pyabr3
 ABRF = ABRFuncs()
 
 pp = pprint.PrettyPrinter(indent=4)
-
 
 
 # bug fixed 2026-12-10: the date rule is now in pyabr3.readers.abr4 (abr4_sample_freq),
@@ -65,7 +66,7 @@ def get_ABR_Dataset(datasetname, configuration):
     ----------
     datasetname : string
         The name of the dataset (experiment) in the ABRS.xlsx file.
-    configuration: dict 
+    configuration: dict
         configuration file for the experiment. Likely found in the project
         directory, under config/experiments.cfg
 
@@ -87,7 +88,7 @@ def get_ABR_Dataset(datasetname, configuration):
             if colname in df_excel.columns:
                 df_excel.rename({colname: "Subject"}, axis=1, inplace=True)
     df_excel.rename({"Treatment": "Group"}, axis=1, inplace=True)
-    group_name = 'Control'
+    group_name = "Control"
     if configuration is not None and configuration["coding_file"] is not None:
         group_name = configuration["coding_name"]
         print("    Configuration coding file: ", configuration["coding_file"])
@@ -99,10 +100,12 @@ def get_ABR_Dataset(datasetname, configuration):
                 coding.rename({colname: "Subject"}, axis=1, inplace=True)
         if "group" in coding.columns:
             coding.rename({"group": "coding_Group"}, axis=1, inplace=True)
-        coding = coding[coding[group_name].isin(configuration['group_map'].keys())]
+        coding = coding[coding[group_name].isin(configuration["group_map"].keys())]
         # print("coding groups: ", coding.Group.unique())
         temp = df_excel.merge(
-            coding, on="Subject", how="inner",
+            coding,
+            on="Subject",
+            how="inner",
         )  # set the groups based on the coding file
         # print("temp columns: ", temp.columns)
         df_excel_merge = temp
@@ -113,12 +116,12 @@ def get_ABR_Dataset(datasetname, configuration):
                 colname = col.replace("_x", "")
                 coly = colname + "_y"
                 df_excel_merge.rename({coly: colname}, axis=1, inplace=True)
-        
+
         def fix_group(row):
             if pd.isnull(row.Group):
                 row.Group = "Control"
             return row
-        
+
         df_excel_merge = df_excel_merge.apply(fix_group, axis=1)
         # print("Groups: ", df_excel_merge.Group.unique())
         # print(df_excel_merge.columns)
@@ -129,15 +132,15 @@ def get_ABR_Dataset(datasetname, configuration):
         print(f"No coding, setting {group_name:s} to 'Control")
         df_excel_merge[group_name] = "Control"
     # print('dfexcelmerge columns: ', df_excel_merge.columns)
-    if group_name+'_x' in df_excel_merge.columns:
-        df_excel_merge.drop(labels=[group_name+'_x'], axis=1, inplace=True)
+    if group_name + "_x" in df_excel_merge.columns:
+        df_excel_merge.drop(labels=[group_name + "_x"], axis=1, inplace=True)
     # take the strain ONLY from the config file.
     if "Strain_x" in df_excel_merge.columns and "Strain_y" in df_excel_merge.columns:
-        df_excel_merge.drop(labels=['Strain_x'], axis=1, inplace=True)
-        df_excel_merge.rename({'Strain_y': 'Strain'}, axis=1, inplace=True)
-    df_excel_merge.rename({group_name+'_y': "Group"}, axis=1, inplace=True)
-    df_excel_merge.dropna(subset=['Subject'], inplace=True)
-    
+        df_excel_merge.drop(labels=["Strain_x"], axis=1, inplace=True)
+        df_excel_merge.rename({"Strain_y": "Strain"}, axis=1, inplace=True)
+    df_excel_merge.rename({group_name + "_y": "Group"}, axis=1, inplace=True)
+    df_excel_merge.dropna(subset=["Subject"], inplace=True)
+
     # print('data directories: ', df_excel.DataDirectory.unique())
     # print("merge uniques: ", df_excel_merge.DataDirectory.unique())
     # print("original: ", not df_excel.DataDirectory.isnull().all())
@@ -160,6 +163,7 @@ def get_ABR_Dataset(datasetname, configuration):
     # print("after merge subjects: ", df_excel_merge.Subject.unique())
 
     return df_excel_merge
+
 
 # read the Coding file, which contains information about the ABR dates,
 # group assignments, etc.
@@ -194,10 +198,11 @@ def match_strain(row):
             exit()
         elif pd.isnull(row.Strain) or row.Strain == np.nan:
             row.Strain = row.Strain_y
-            if row.Strain == np.nan  or pd.isnull(row.Strain) or row.Strain == "nan":
+            if row.Strain == np.nan or pd.isnull(row.Strain) or row.Strain == "nan":
                 exit()
             return row
-    return row    
+    return row
+
 
 class ABR_Reader:
     """
@@ -205,6 +210,7 @@ class ABR_Reader:
     or the hdf file.
     Provides functions to plot the traces.
     """
+
     def __init__(self):
         self.datapath = None
         self.datasetname = None
@@ -265,10 +271,10 @@ class ABR_Reader:
         self.sex = sex
         self.genotype = genotype
         self.Strain = strain
-        CP.cprint('c', f'ABR Incoming strain: {strain:s}')
+        CP.cprint("c", f"ABR Incoming strain: {strain:s}")
         if pd.isnull(strain):
             raise ValueError("Strain is NaN")
-        
+
         if self.subject is None:
             CP.cprint("r", f"Subject field is empty, cannot select data")
             raise ValueError()
@@ -284,7 +290,9 @@ class ABR_Reader:
             self.abr_subject = self.abr_dataframe[self.abr_dataframe.Subject == self.subject]
 
             self.datadir = self.abr_subject.DataDirectory.values[0]
-            print(f"Unique data directories for this subject: {self.abr_subject.DataDirectory.unique()!s}")
+            print(
+                f"Unique data directories for this subject: {self.abr_subject.DataDirectory.unique()!s}"
+            )
             if "Group" in self.abr_subject.columns:
                 self.group = self.abr_subject.Group.values[0]
             else:
@@ -302,19 +310,24 @@ class ABR_Reader:
             # self.abr_subject.apply(match_strain, axis=1)
 
             dset = self.abr_subject.Dataset.values[0]
-            
+
             def set_dataset(row, datasetname):
                 row.Dataset = datasetname
-            
+
             if pd.isnull(dset):
-                self.abr_subject.apply(set_dataset, axis=1, datasetname=self.datasetname) # self.abr_subject.loc["Dataset"] = self.datasetname
+                self.abr_subject.apply(
+                    set_dataset, axis=1, datasetname=self.datasetname
+                )  # self.abr_subject.loc["Dataset"] = self.datasetname
             print(f"    abr_reader.setup: has Datadir:  {self.datadir!s}")
             if pd.isnull(self.datadir) or len(self.datadir) == 0:
                 CP.cprint(
                     "r",
                     f"Datadir is empty for subject {self.subject} in dataframe:\n{self.abr_subject!s} ",
                 )
-                CP.cprint("r", f"    Likely cause is no ABR was found for this subject in the ABRs database")
+                CP.cprint(
+                    "r",
+                    f"    Likely cause is no ABR was found for this subject in the ABRs database",
+                )
                 print("subjects in the database: ")
                 print(self.abr_subject.Subject.unique())
                 self.error = True
@@ -384,15 +397,16 @@ class ABR_Reader:
         return
 
     def print(self):
-        """print some subject information
-        """
+        """print some subject information"""
         print(f"Subject: {self.subject:s}")
         print(f"Group: {self.group!s}")
         print(f"Strain: {self.Strain!s}")
         print(f"Sample Frequency: {self.sample_freq:.2f} Hz")
-        print("="*80)
+        print("=" * 80)
 
-    def characterize_abr_datafiles(self, directory, datapath=None, codefile=None, configuration=None):
+    def characterize_abr_datafiles(
+        self, directory, datapath=None, codefile=None, configuration=None
+    ):
         """
         Look at the directory in datapath, and determine what datasets are
         present. A dataset consists of at least 3 files: yyyymmdd-HHMM-SPL.txt :
@@ -409,7 +423,7 @@ class ABR_Reader:
 
         If the data is pyabr3 generated, then it is stored in a subdirectory named
         "Click", but the files are individual reuns with a ".p" extension,
-        and there will be no file xxxxxxxx-xxxx-SPL.txt. 
+        and there will be no file xxxxxxxx-xxxx-SPL.txt.
         In this case we read with the pyabr3 reader instead, and get the data into
         a format we can use here.
 
@@ -422,7 +436,7 @@ class ABR_Reader:
         Nothing
         """
 
-        print('datapath: ', self.datapath)
+        print("datapath: ", self.datapath)
         print(datapath)
         if self.datapath is None:
             if datapath is not None:
@@ -453,7 +467,7 @@ class ABR_Reader:
                 "Subject": self.subject,
                 "group": self.group,
                 "Strain": self.Strain,
-                "SPL": self.spls, # self.SPL,
+                "SPL": self.spls,  # self.SPL,
             }
 
         self.clickmaps = {}
@@ -465,7 +479,7 @@ class ABR_Reader:
                 "datadir": self.datadir,
                 "group": self.group,
                 "Strain": self.Strain,
-                "SPL": self.spls, # self.SPL,
+                "SPL": self.spls,  # self.SPL,
             }
             # if self.mode == "clicks":
             #     if self.abr_dataframe is not None:
@@ -506,7 +520,6 @@ class ABR_Reader:
                         if f not in freqs:
                             freqs.append(f)
         return select, freqs
-
 
     def read_dataset(
         self,
@@ -608,14 +621,19 @@ class ABR_Reader:
 
         for i in range(waves.shape[0]):
             # waves[i, -1] = waves[i, -2]  # remove nan from end of waveform...
-            waves[i, :] = ABRF.filter(
-                waves[i, :], 4, self.lpf, self.hpf, samplefreq=self.sample_freq
-            )
+            # bug fixed 2026-12-15: the traces could not be read unfiltered (ABRA's filter
+            # switch, abra_filter False, sets lpf and hpf to None)
+            # waves[i, :] = ABRF.filter(
+            #     waves[i, :], 4, self.lpf, self.hpf, samplefreq=self.sample_freq
+            # )
+            if self.lpf is not None or self.hpf is not None:
+                waves[i, :] = ABRF.filter(
+                    waves[i, :], 4, self.lpf, self.hpf, samplefreq=self.sample_freq
+                )
             if self.invert:
                 waves[i, :] = -waves[i, :]
 
         return waves, tb
-
 
     def get_combineddata(
         self, datasetname, datadir, dataset, freq=None, lineterm="\r"
@@ -661,7 +679,9 @@ class ABR_Reader:
                     lineterm=lineterm,
                 )
             except ValueError:
-                CP.cprint("r", f"ABR_Reader.get_combineddata: Failed on datasetname: {datasetname!s}")
+                CP.cprint(
+                    "r", f"ABR_Reader.get_combineddata: Failed on datasetname: {datasetname!s}"
+                )
                 CP.cprint("r", f"ABR_Reader.get_combineddata:      with dataset: {dataset!s}")
                 raise ValueError("ABR_Reader.get_combineddata: Failed to read click data.")
         elif dataset["stimtype"] == "tonepip":
@@ -673,12 +693,16 @@ class ABR_Reader:
             )
             return waves, tb
         else:
-            CP.cprint("r", f"ABR_Reader.read_dataset: Unknown stimulus type: {dataset['stimtype']!s}")
+            CP.cprint(
+                "r", f"ABR_Reader.read_dataset: Unknown stimulus type: {dataset['stimtype']!s}"
+            )
             raise ValueError("Unknown stimulus type in dataset. Cannot process.")
 
         return waves, tb
 
-    def getClickData(self, select: list, directory: Union[Path, str] = None, configuration:dict=None):
+    def getClickData(
+        self, select: list, directory: Union[Path, str] = None, configuration: dict = None
+    ):
         """
         Gets the click data for the current selection The resulting data is held
         in a dictionary structured as {mapidentity: dict of {waves, time, spls
@@ -704,18 +728,20 @@ class ABR_Reader:
                 datasetname=s, datadir=self.datadir, dataset=self.clickmaps[s], lineterm=self.term
             )
             if waves is None:
-                CP.cprint("r", f"ABR_Reader.getClickData: Malformed data set for run {s:s}. Continuing")
+                CP.cprint(
+                    "r", f"ABR_Reader.getClickData: Malformed data set for run {s:s}. Continuing"
+                )
                 continue
             waves = waves[::-1]  # reverse order to match spls
 
             spls = self.clickmaps[s]["SPLs"]  # get spls
-            if configuration is not None and 'plot_symbols' in configuration.keys():
-                print("clickmap group: ", self.clickmaps[s]['group'])
-                markerstyle = 'o'
-                if self.clickmaps[s]['group'] is not None:
-                    markerstyle = configuration['plot_symbols'][self.clickmaps[s]['group']]
+            if configuration is not None and "plot_symbols" in configuration.keys():
+                print("clickmap group: ", self.clickmaps[s]["group"])
+                markerstyle = "o"
+                if self.clickmaps[s]["group"] is not None:
+                    markerstyle = configuration["plot_symbols"][self.clickmaps[s]["group"]]
                 else:
-                    markerstyle = 'o'
+                    markerstyle = "o"
             self.clickdata[s] = {
                 "waves": waves,
                 "timebase": tb,
@@ -767,7 +793,9 @@ class ABR_Reader:
                     lineterm=self.term,
                 )
                 if waves is None:
-                    CP.cprint("r"f"ABR_Reader.getToneData: Malformed data set for run {s:s}. Continuing")
+                    CP.cprint(
+                        f"rABR_Reader.getToneData: Malformed data set for run {s:s}. Continuing"
+                    )
                     continue
 
                 spls = self.tonemaps[s]["SPLs"]

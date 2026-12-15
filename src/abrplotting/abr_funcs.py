@@ -3,6 +3,7 @@ Library of functions for ABR data handling and analysis.
 Pulled out of plotABRs to collect these together.
 
 """
+
 from pathlib import Path
 from typing import Union
 
@@ -212,18 +213,13 @@ class ABRFuncs:
                 "signalfilter: samplef: %f  wp: %f, %f  ws: %f, %f lpf: %f  hpf: %f"
                 % (sf, wp[0], wp[1], ws[0], ws[1], flpf, fhpf)
             )
-        filter_b, filter_a = scipy.signal.iirdesign(
-            wp, ws, gpass=1.0, gstop=60.0, ftype="ellip"
-        )
+        filter_b, filter_a = scipy.signal.iirdesign(wp, ws, gpass=1.0, gstop=60.0, ftype="ellip")
         msig = np.nanmean(signal)
         signal = signal - msig
-        w = scipy.signal.lfilter(
-            filter_b, filter_a, signal
-        )  # filter the incoming signal
+        w = scipy.signal.lfilter(filter_b, filter_a, signal)  # filter the incoming signal
         signal = signal + msig
         if debugFlag:
             print(
-                "sig: %f-%f w: %f-%f"
-                % (np.amin(signal), np.amax(signal), np.amin(w), np.amax(w))
+                "sig: %f-%f w: %f-%f" % (np.amin(signal), np.amax(signal), np.amin(w), np.amax(w))
             )
         return w
