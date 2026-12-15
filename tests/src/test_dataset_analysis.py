@@ -6,9 +6,16 @@ import pytest
 from abrplotting.dataset_analysis import AVERAGE_RUN, LevelSeries, average_runs, series_rows
 from abrplotting.db_reader import READER_DEFAULTS
 
-T_MS: np.ndarray = np.arange(0.0, 12.0, 0.02)
+# bug fixed 2026-12-15: times are measured from the latency reference (the stimulus onset,
+# 1 ms into the trace), so the trace starts at -1 ms; the response is where it was
+# T_MS: np.ndarray = np.arange(0.0, 12.0, 0.02)
+# SHAPE: np.ndarray = np.where(
+#     T_MS > 2.0, np.sin(2 * np.pi * (T_MS - 2.0)) * np.exp(-(T_MS - 2.0)), 0.0
+# )
+TRACE_MS: np.ndarray = np.arange(0.0, 12.0, 0.02)  # from the start of the trace
+T_MS: np.ndarray = TRACE_MS - 1.0
 SHAPE: np.ndarray = np.where(
-    T_MS > 2.0, np.sin(2 * np.pi * (T_MS - 2.0)) * np.exp(-(T_MS - 2.0)), 0.0
+    TRACE_MS > 2.0, np.sin(2 * np.pi * (TRACE_MS - 2.0)) * np.exp(-(TRACE_MS - 2.0)), 0.0
 )
 
 

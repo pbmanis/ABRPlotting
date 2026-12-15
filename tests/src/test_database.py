@@ -203,7 +203,9 @@ def write_version_1(path: Path) -> None:
 def test_version_7_database_is_upgraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Version 8 keeps the saved analyses (as the 'tracker' method) and their results, lets a
     second method be saved beside them, adds the run scope and the new parameters and
-    columns, and sets the speaker distance (5 cm) on every dataset."""
+    columns, and sets the speaker distance (5 cm) on every dataset. Version 9 moves the
+    minimum latencies to the stimulus onset (1 ms earlier) and keeps each run's latency
+    reference."""
     path: Path = tmp_path / "v7.sqlite"
     write_version_1(path)
     monkeypatch.setattr(database, "SCHEMA_VERSION", 7)
@@ -229,7 +231,7 @@ def test_version_7_database_is_upgraded(tmp_path: Path, monkeypatch: pytest.Monk
     connection.close()
     monkeypatch.undo()
     connection = open_database(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 8
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert tuple(connection.execute("SELECT analysis_id, method FROM analyses").fetchone()) == (
         1, "tracker",
@@ -247,9 +249,12 @@ def test_version_7_database_is_upgraded(tmp_path: Path, monkeypatch: pytest.Monk
         )
     }
     assert distances == {1: 5.0, 2: 5.0}
-    assert connection.execute(
-        "SELECT min_latency_ms FROM analysis_params WHERE scope = 'dataset' AND scope_id = 1"
-    ).fetchone()[0] == pytest.approx(2.2)  # unchanged here; shifted with the reference (v9)
+    assert (
+        connection.execute(
+            "SELECT min_latency_ms FROM analysis_params WHERE scope = 'dataset' AND scope_id = 1"
+        ).fetchone()[0]
+        == 1.2
+    )  # version 9: from the stimulus onset, 1 ms into the trace
     methods: list[str] = [r[0] for r in connection.execute("SELECT analysis_method FROM datasets")]
     assert methods == ["tracker", "tracker"]
     set_param(connection, "run", 7, "latency_reference_ms", 1.034)
@@ -259,7 +264,7 @@ def test_version_7_database_is_upgraded(tmp_path: Path, monkeypatch: pytest.Monk
     results: list[str] = [
         r["name"] for r in connection.execute("PRAGMA table_info(analysis_results)")
     ]
-    assert results[-2:] == ["threshold_ml_db", "extra"]
+    assert results[-3:] == ["threshold_ml_db", "extra", "latency_reference_ms"]
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("INSERT INTO analysis_params (scope) VALUES ('default')")  # still one
 

@@ -39,6 +39,7 @@ from abrplotting.click_analysis import (
 )
 from abrplotting.database import DATABASE_FILE, open_database
 from abrplotting.dataset_analysis import AVERAGE_RUN, LevelSeries, analyze_dataset
+from abrplotting.detectors import METHODS
 from abrplotting.plot_styles import NO_GROUP, group_looks, load_plot_styles
 from abrplotting.scan_data import load_data_roots, load_results_root
 from abrplotting.version import get_version_string
@@ -60,8 +61,9 @@ def plot_tone_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Figu
     -------
     Figure
         the threshold from the Hill fit to the P1-N1 amplitudes (one thin line per run, and
-        the group mean ± SEM, solid) and the tracked threshold (group mean, dashed), on a
-        log frequency axis
+        the group mean ± SEM, solid) and the tracked threshold (group mean, dashed), and the
+        method's own (ABRA's network: group mean, dotted, half-filled symbols) where the
+        results have it, on a log frequency axis. The title names the analysis method.
     """
     # excluded subjects, runs and traces left out (run_excluded, trace_excluded empty: not
     # excluded), and runs in an average (the average stands for them)
@@ -74,10 +76,11 @@ def plot_tone_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Figu
     included["group"] = included["group"].fillna(NO_GROUP)
     n_excluded: int = results.loc[results["excluded"], "subject"].nunique()
     order, looks = group_looks(styles, dataset, list(included["group"]))
+    has_ml: bool = bool(included["threshold_ml_db"].notna().any())
     # one threshold per run and frequency
     thresholds: pd.DataFrame = (
         included.groupby(["group", "subject", "run", "frequency_hz"])[
-            ["threshold_p1n1_db", "threshold_tracked_db"]
+            ["threshold_p1n1_db", "threshold_tracked_db"] + (["threshold_ml_db"] if has_ml else [])
         ]
         .first()
         .reset_index()
@@ -103,6 +106,11 @@ def plot_tone_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Figu
         tracked: pd.Series = by_frequency["threshold_tracked_db"].mean()
         ax.plot(tracked.index, tracked.values, color=color, linestyle="--", linewidth=1.5,
                 marker=marker, markersize=4, markerfacecolor="none")  # fmt: skip
+        if has_ml:  # the method's own threshold: dotted, half-filled
+            ml: pd.Series = by_frequency["threshold_ml_db"].mean().dropna()
+            ax.plot(ml.index, ml.values, color=color, linestyle=":", linewidth=1.5,
+                    marker=marker, markersize=4, fillstyle="bottom",
+                    markerfacecoloralt="white")  # fmt: skip
     ax.set_xscale("log")
     frequencies: np.ndarray = np.sort(thresholds["frequency_khz"].unique())
     ax.set_xticks(frequencies, [f"{f:g}" for f in frequencies])
@@ -110,15 +118,23 @@ def plot_tone_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Figu
     ax.set_xlabel("Tone frequency (kHz)")
     ax.set_ylabel("Threshold (dB SPL)")
     method_handles: list = [
-        Line2D([], [], color="gray", lw=2.0, label="fit (mean ± SEM)"),
-        Line2D([], [], color="gray", lw=1.5, ls="--", label="tracked (mean)"),
-    ]
+        Line2D([], [], color="gray", lw=2.0, marker="o", markersize=5, label="fit (mean ± SEM)"),
+        Line2D([], [], color="gray", lw=1.5, ls="--", marker="o", markersize=4,
+               markerfacecolor="none", label="tracked (mean)"),
+    ]  # fmt: skip
+    if has_ml:
+        method_handles.append(
+            Line2D([], [], color="gray", lw=1.5, ls=":", marker="o", markersize=4,
+                   fillstyle="bottom", markerfacecoloralt="white", label="ML (mean)")
+        )  # fmt: skip
     group_handles, group_labels = ax.get_legend_handles_labels()
     ax.legend(handles=group_handles + method_handles, fontsize=7, frameon=False)
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", color="#DDDDDD", linewidth=0.5)
     excluded_note: str = f"; {n_excluded:d} excluded subjects not shown" if n_excluded else ""
-    figure.suptitle(f"{dataset:s}: tone ABR thresholds{excluded_note:s}")
+    methods: list[str] = [METHODS.get(m, str(m)) for m in results["method"].dropna().unique()]
+    method_note: str = f", {', '.join(methods):s}" if methods else ""
+    figure.suptitle(f"{dataset:s}: tone ABR thresholds{method_note:s}{excluded_note:s}")
     return figure
 
 

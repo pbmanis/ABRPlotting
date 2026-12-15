@@ -155,9 +155,7 @@ def find_np(
                     # If the algorithm cannot make a guess as to the best index,
                     # it will raise an IndexError.  We capture that and place
                     # the index on the very end of the waveform.
-                    guess = guess_func(
-                        fs, waveform, bounded_indices, p, **guess_algorithm_kw
-                    )
+                    guess = guess_func(fs, waveform, bounded_indices, p, **guess_algorithm_kw)
                     indices.append(guess)
                 except IndexError:
                     indices.append(len(waveform) - 1)

@@ -97,3 +97,23 @@ def test_short_record_uses_whole_segments(tmp_path: Path) -> None:
     response, artifact = peak_and_artifact(data["waves"][-1] * 1e6, data["timebase"])
     assert response == pytest.approx(1.0, abs=0.01)
     assert artifact < 0.01
+
+
+@pytest.mark.parametrize("record_hz", [FS, 97656.25, 24414.0625])
+def test_onset_is_the_stimulus_in_the_trace(tmp_path: Path, record_hz: float) -> None:
+    """The run's onset (its default latency reference) is where the stimulus is in the
+    trace: 1 ms after its start, plus the fraction of a sample pyabr3's trim leaves; the
+    response then peaks RESPONSE_MS after it."""
+    global FS
+    saved: float = FS
+    FS = record_hz  # write_run records at this rate
+    try:
+        data: dict = read_run(tmp_path, nstim=40, record_s=1.3)
+    finally:
+        FS = saved
+    trimmed: int = int((DELAY_S - 1e-3) * record_hz)
+    assert data["onset_ms"] == pytest.approx((DELAY_S - trimmed / record_hz) * 1000.0)
+    assert 1.0 <= data["onset_ms"] < 1.0 + 1000.0 / record_hz
+    t_ms: np.ndarray = data["timebase"] - data["onset_ms"]
+    peak: float = float(t_ms[int(np.argmax(data["waves"][-1]))])
+    assert peak == pytest.approx(RESPONSE_MS, abs=0.011)  # within a 100 kHz sample

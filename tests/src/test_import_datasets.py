@@ -121,7 +121,8 @@ def test_nameselect_and_no_markers(imported: tuple[sqlite3.Connection, Path, lis
 
 
 def test_dataset_parameters(imported: tuple[sqlite3.Connection, Path, list]) -> None:
-    """invert and minlat are dataset parameters; merged Tessa_CBA uses Tessa_CBA2's minlat."""
+    """invert and minlat are dataset parameters; merged Tessa_CBA uses Tessa_CBA2's minlat.
+    minlat (from the trace start) is stored from the stimulus onset, 1 ms less."""
     connection, _, _ = imported
     params: dict[str, tuple] = {
         row["name"]: (row["invert"], row["min_latency_ms"], row["sample_rate_hz"])
@@ -131,10 +132,10 @@ def test_dataset_parameters(imported: tuple[sqlite3.Connection, Path, list]) -> 
         )
     }
     assert params == {
-        "Tessa_CBA": (1, 2.2, None),
-        "Tessa_VGAT": (1, 2.4, None),
-        "Ruili": (1, 0.6, None),
-        "Empty": (0, 2.2, None),
+        "Tessa_CBA": (1, 1.2, None),
+        "Tessa_VGAT": (1, 1.4, None),
+        "Ruili": (1, -0.4, None),
+        "Empty": (0, 1.2, None),
     }
 
 

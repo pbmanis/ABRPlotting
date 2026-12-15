@@ -260,9 +260,9 @@ class PData(object):
             if group is not None:
                 print("group: ", group)
                 print("subject_data.clickdata[run]: ", subject_data.clickdata[run])
-                label = f"{group:s} {subject_data.Strain!s}" # ({subject_data.clickdata[run]['SPL']!s})"
+                label = f"{group:s} {subject_data.Strain!s}"  # ({subject_data.clickdata[run]['SPL']!s})"
             elif subject_data.clickdata[run]["Subject"] is not None:
-                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.Strain!s}" #  ({subject_data.clickdata[run]['SPL']!s})"
+                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.Strain!s}"  #  ({subject_data.clickdata[run]['SPL']!s})"
             else:
                 label = f"{str(subject_data.datapath.parts[-1]):s}\n{run:s}"
 
@@ -360,12 +360,12 @@ class PData(object):
         else:
             thr_spl = results["thr_spl"]
         for j, spl in enumerate(results["spls"]):
-            if j < len(results['spls'])-1:
-                if results["spls"][j] <= thr_spl < results["spls"][j+1]:
+            if j < len(results["spls"]) - 1:
+                if results["spls"][j] <= thr_spl < results["spls"][j + 1]:
                     anymark = True
                     ax.plot(
                         results["t"],
-                        (0 * results["waves"][j] * scale_factor)+ thr_spl,
+                        (0 * results["waves"][j] * scale_factor) + thr_spl,
                         color=[0.5, 0.5, 0.5, 0.4],
                         linewidth=5,
                     )
@@ -374,7 +374,7 @@ class PData(object):
             elif stimtype == "tones":
                 c = freq_color_map
             if spl == results["thr_spl"]:
-                c = 'k'
+                c = "k"
             ax.plot(
                 results["t"],
                 sf * results["waves"][j] * scale_factor + spl,
@@ -416,7 +416,6 @@ class PData(object):
             print(results["spls"])
             print(results["thr_spl"], "\n")
 
-
         if show_y_label:
             ax.set_ylabel("dBSPL")
         if show_x_label:
@@ -452,7 +451,7 @@ class PData(object):
         superimposed_io_plot=None,
         show_y_label: bool = True,  # for the many-paneled plots
         show_x_label: bool = True,
-        legend_position: dict = {'reference': 'axis', 'x': 0.05, 'y': 0.95, 'w': 0.2, 'h': 0.3},
+        legend_position: dict = {"reference": "axis", "x": 0.05, "y": 0.95, "w": 0.2, "h": 0.3},
         PSDplot: bool = False,
         verbose=False,
         do_individual_plots: bool = True,
@@ -498,7 +497,7 @@ class PData(object):
                 sex_marker = "o"
             else:
                 marker = "o"
-                sex_marker = '+'
+                sex_marker = "+"
 
         spl_color_map, freq_colormap = make_colormaps.make_spl_freq_colormap()
         if do_individual_plots:
@@ -591,7 +590,7 @@ class PData(object):
                 )
 
             if subject_data.clickdata[run]["Subject"] is not None:
-                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.clickdata[run]['Strain']!s}" #  ({subject_data.clickdata[run]['SPL']!s})"
+                label = f"{subject_data.clickdata[run]['Subject']:s} {subject_data.clickdata[run]['Strain']!s}"  #  ({subject_data.clickdata[run]['SPL']!s})"
             elif group_by == "group":
                 label = f"{subject_data.clickdata[run]['group']:s}"
             elif group_by == "Strain":
@@ -604,7 +603,7 @@ class PData(object):
                 label = None
 
             # print("label: ", label, group_by)
-            ph, = superimposed_io_plot.axdict["A"].plot(
+            (ph,) = superimposed_io_plot.axdict["A"].plot(
                 result["spls"],
                 sf_cvt * result["Analyzer"].ppio,
                 marker=group_symbol,  # sex_marker,
@@ -637,25 +636,23 @@ class PData(object):
                 superimposed_io_plot.axdict["A"],
                 xticks=[0, 25, 50, 75, 100],
                 xticks_str=["0", "25", "50", "75", "100"],
-
-                yticks=range(0, maxuv+1),
-                yticks_str=[f"{y:d}" for y in range(0, maxuv+1)],
+                yticks=range(0, maxuv + 1),
+                yticks_str=[f"{y:d}" for y in range(0, maxuv + 1)],
                 y_minor=0.5 + np.arange(0, maxuv),
             )
-        
+
         # end of ioplot loop
         # superimposed_io_plot.axdict["A"].legend(
-        #         ncol=4, 
+        #         ncol=4,
         #         loc='upper left',
         #         fontsize=5,
         #         bbox_to_anchor=(legend_position['x'], legend_position['y'], legend_position['w'], legend_position['h']),
         #         bbox_transform=superimposed_io_plot.figure_handle.transFigure)
-        
+
         if result is None:
             print(f"Empty click IO result for {subject_data.subject}")
             raise ValueError
-            
-        
+
         for label in superimposed_io_plot.axdict["A"].legend().get_texts():
             label.set_fontsize(5)
         if show_x_label:
@@ -708,7 +705,7 @@ class PData(object):
         for s in list(self.thrs.keys()):
             print(f"dataset: {s:s}  thr={self.thrs[s]:.0f}")
         print("-" * 40)
-        legend_info = {'plothandles': plothandles, 'labels': labels}
+        legend_info = {"plothandles": plothandles, "labels": labels}
         return IO_DF, superimposed_io_plot, legend_info
 
     def plotTones(

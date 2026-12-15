@@ -1,6 +1,6 @@
 [project]
 name = "abrplotting"
-version = "2026.12.15.0"
+version = "2026.12.15.1"
 description = "Analysis and plotting of ABR data from pyabr3 and ABR4 (matlab)"
 readme = "README.md"
 license = "MIT"
@@ -29,6 +29,13 @@ dependencies = [
 dev = ["pytest>=8.4", "ruff", "mypy"]
 docs = [
     "sphinx>=9.2.0",
+]
+# the ABRA detection method (detectors/abra.py): its wave I network (PyTorch) and threshold
+# network (Keras, run on the PyTorch backend; TensorFlow is not needed). Install with
+# uv sync --group abra
+abra = [
+    "torch>=2.12",
+    "keras>=3.14",
 ]
 
 [project.scripts]

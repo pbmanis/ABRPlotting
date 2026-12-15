@@ -18,10 +18,10 @@ Tables, and what one row is::
                      have copy_of set, and copy_check says how the copy compares to it.
                      Analyses use the runs with copy_of empty. Nothing is removed from disk.
                      polarity_flag marks a click run whose response looks upside down
-    datasets         one named experiment, e.g. "Reggie_CBA_Age"
+    datasets         one named experiment, e.g. "Reggie_CBA_Age", with its analysis method
     dataset_members  one session in one dataset, with its group and exclusion
-    analysis_params  one parameter set at one scope (default, dataset, subject or session);
-                     the most specific scope wins
+    analysis_params  one parameter set at one scope (default, dataset, subject, session or
+                     run); the most specific scope wins
     results          one analyzed run (one frequency, for tones), with the hash of the
                      parameters used
     exclusions       one run, or one trace (a level, at a frequency for tones), excluded from
@@ -29,7 +29,7 @@ Tables, and what one row is::
                      restored_at, so the table keeps the history for auditing. Exclusions
                      belong to the recording, so they hold in every dataset
     analyses         the saved analysis of one member of a dataset for one stimulus (click or
-                     tone): what it depended on (hashes of the resolved parameters and of the
+                     tone) and analysis method: what it depended on (hashes of the resolved parameters and of the
                      trace exclusions, to tell when it is out of date), its problems, when and
                      by which program version. Re-analyzing replaces it
     analysis_results one run (one frequency, for tones) of a saved analysis: thresholds and
@@ -201,7 +201,17 @@ COMMIT;
 PRAGMA foreign_keys = ON;
 """
 
-SCHEMA_VERSION: int = 8
+# schema 9 (MIGRATIONS[8], also run on a new database by SCHEMA): times are measured from
+# each run's latency reference (the electrical stimulus onset, 1 ms into the trace for
+# ABR4) instead of the start of the trace, so the stored minimum latencies move 1 ms earlier,
+# and each saved run keeps the reference it was analyzed with
+SCHEMA_9_SQL: str = """
+UPDATE analysis_params SET min_latency_ms = ROUND(min_latency_ms - 1.0, 6)
+WHERE min_latency_ms IS NOT NULL;
+ALTER TABLE analysis_results ADD COLUMN latency_reference_ms REAL;
+"""
+
+SCHEMA_VERSION: int = 9
 # the SQL that brings a database from each older version to the next; SCHEMA is the latest
 MIGRATIONS: dict[int, str] = {
     1: "ALTER TABLE analysis_params ADD COLUMN estimated_threshold_db REAL;",
@@ -220,6 +230,7 @@ MIGRATIONS: dict[int, str] = {
         "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;"
     ),
     7: SCHEMA_8_SQL,
+    8: SCHEMA_9_SQL,
 }
 DATABASE_FILE: Path = Path(__file__).resolve().parents[2] / "catalog" / "abr_catalog.sqlite"
 
@@ -346,6 +357,7 @@ CREATE TABLE results (
     # the sweeps averaged at each level (JSON list), as MIGRATIONS[6] adds it
     + "ALTER TABLE analysis_results ADD COLUMN sweeps TEXT;\n"
     + SCHEMA_8_SQL
+    + SCHEMA_9_SQL
 )
 
 
@@ -433,6 +445,30 @@ def resolve_params(
             if column not in ("param_id", "scope", "scope_id") and row[column] is not None:
                 resolved.setdefault(column, (row[column], scope))
     return resolved
+
+
+def run_param(connection: sqlite3.Connection, run_id: int, name: str) -> object | None:
+    """A parameter set for one run (scope 'run'), which takes precedence over the session,
+    subject, dataset and default values (resolve_params) for that run.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        the catalog database
+    run_id : int
+        the run
+    name : str
+        the parameter, an analysis_params column (e.g. "latency_reference_ms")
+
+    Returns
+    -------
+    object | None
+        the value, or None if it is not set for the run
+    """
+    row: sqlite3.Row | None = connection.execute(
+        f"SELECT {name:s} FROM analysis_params WHERE scope = 'run' AND scope_id = ?", (run_id,)
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def set_param(

@@ -27,27 +27,39 @@ Docks (they can be moved, stacked as tabs or floated)::
                    a column, each run in its own color, its threshold traces thick and their
                    labels boxed (fit red, tracked magenta); an average of the runs
                    (average_repeats) is black, "avg". The columns fit the width of the dock.
+                   Times are ms from each run's latency reference (the stimulus onset).
                    Right-click a trace to exclude it (or include it again). Show excluded
-                   draws excluded runs and traces faded, or hides them.
+                   draws excluded runs and traces faded, or hides them. A movable voltage
+                   scale bar (ScaleBar; right-click: scale bar or ruler) stays visible over
+                   every column.
     Summaries      the dataset summary (click IO and thresholds, or tone thresholds), leaving
                    out excluded subjects, runs and traces, and the runs an average stands for
     IO functions   the selected subject (group color) over the rest of its group (gray):
                    wave 1 P1-N1 amplitude for clicks; for tones the fit threshold (solid)
-                   and the tracked threshold (dashed) vs frequency
-    Parameters     every analysis parameter for the subject, with the scope its value comes
-                   from ("default (program)" where none is set), and the polarity check of
-                   each click run. Hover over (or right-click) a parameter's name for what it
-                   does. Double-click a value to change it, choosing whether it applies to
-                   the session, the subject or the whole dataset; an empty value clears it at
+                   and the tracked threshold (dashed) vs frequency, one line of each per
+                   subject in ascending frequency (the mean of the runs at a repeated
+                   frequency), labeled at the octaves
+    Parameters     every analysis parameter for the subject, by name with its unit and the
+                   scope its value comes from ("default (program)" where none is set), in
+                   groups (PARAMETER_LABELS), with the polarity check of each click run and
+                   the latency reference of each run. Right-click a name for what it does.
+                   Click a value to change it (the dialog opens above it), choosing whether
+                   it applies to the session, the subject or the whole dataset (a latency
+                   reference: its run or the dataset; ABRA's settings: the dataset only,
+                   confirmed when changed from ABRA's value); an empty value clears it at
                    that scope. The subject is then re-analyzed (average_repeats only reloads).
+    Database       the catalog's tables, read only (a table picker and Refresh)
     Log            progress and problems
 
 Toolbar: Scan (find new runs on the data roots and add them to the catalog), Clicks/Tones,
-Analyze (every subject of the dataset holding the selection, saving the analysis; the
+Analysis method (the selected dataset's: P1/N1 tracker or ABRA; each method's saved analysis
+is kept, and changing it shows that method's), Analyze (every subject of the dataset holding
+the selection, with its method, saving the analysis; the
 selection only chooses the dataset), Re-analyze subject (the selected subject only, e.g.
 after changing its parameters), Exclude/Include (the selected subject from its dataset, and
 any of its runs, with a reason), Plot options (runs superimposed or side by side, which
-thresholds are marked, the time range), Export (results, summary and per-subject PDFs to
+thresholds are marked, the time range, the Y scale, the Minimum latency line), Export
+(results, summary and per-subject PDFs to
 <results_root>/<dataset>; the PDFs follow Plot options and Show excluded).
 
 Usage::
@@ -56,6 +68,7 @@ Usage::
 """
 
 import argparse
+import importlib.util
 import sqlite3
 import sys
 import tempfile
@@ -74,6 +87,7 @@ from pyqtgraph.dockarea import Dock, DockArea
 from abrplotting.click_analysis import (
     AVERAGE_COLOR,
     MARKINGS,
+    MIN_LATENCY_COLOR,
     RUN_COLORS,
     STACK_SPACING,
     THRESHOLD_COLOR,
@@ -90,6 +104,7 @@ from abrplotting.database import (
     active_exclusions,
     open_database,
     resolve_params,
+    run_param,
     set_exclusion,
     set_param,
 )
@@ -101,6 +116,9 @@ from abrplotting.dataset_analysis import (
     stale_sessions,
 )
 from abrplotting.db_reader import READER_DEFAULTS
+from abrplotting.detectors import METHODS
+from abrplotting.detectors.abra import THRESHOLD_MODEL, WAVE1_MODEL
+from abrplotting.detectors.abra import models_folder as abra_models_folder
 from abrplotting.import_datasets import import_datasets, load_definitions
 from abrplotting.import_subjects import import_subjects
 from abrplotting.plot_styles import NO_GROUP, group_looks, load_plot_styles
@@ -113,9 +131,20 @@ SCAN_SUBDIR: str = "abr_data"  # the directory scanned on each data root
 MEMBER_ROLE: int = QtCore.Qt.ItemDataRole.UserRole  # tree items: (dataset, session_id)
 EXCLUDED_COLOR: str = "#9E9E9E"
 INTEGER_PARAMS: tuple[str, ...] = ("invert", "fit_index")  # parameters edited as integers
-BOOLEAN_PARAMS: tuple[str, ...] = ("invert", "average_repeats")  # shown as True/False (1/0)
+BOOLEAN_PARAMS: tuple[str, ...] = (
+    "invert", "average_repeats", "abra_filter",
+)  # shown as True/False (1/0)  # fmt: skip
+# set for a whole dataset only: every subject of a dataset is analyzed the same way
+DATASET_ONLY_PARAMS: tuple[str, ...] = (
+    "abra_filter", "abra_sigma_points", "abra_peak_spacing_points", "abra_trough_spacing_points",
+    "abra_start_points", "abra_n_peaks", "abra_response_cutoff",
+)  # fmt: skip
+ABRA_POINT_MS: float = 10.0 / 244.0  # one point of ABRA's 244-point, 10 ms trace
+SOUND_SPEED_M_S: float = 344.0  # for the acoustic delay shown with Speaker Distance
+ABRA_MODEL_FILES: tuple[str, ...] = (WAVE1_MODEL, THRESHOLD_MODEL)  # in abra_models
 PARAM_ROLE: int = QtCore.Qt.ItemDataRole.UserRole  # Parameters name cells: the column
 HELP_ROLE: int = QtCore.Qt.ItemDataRole.UserRole + 1  # Parameters name cells: the help text
+RUN_ROLE: int = QtCore.Qt.ItemDataRole.UserRole + 2  # Parameters name cells: a row's run_id
 HELP_COLUMNS: int = 40  # the right-click help is wrapped at this many characters
 HASH_CHARS: int = 10  # the Database dock shows the last this many characters of a hash
 # the Parameters dock's rows, in order: parameter -> (name shown, unit). The polarity check
@@ -126,6 +155,9 @@ PARAMETER_LABELS: dict[str, tuple[str, str]] = {
     "invert": ("Invert", ""),
     "lpf_hz": ("LPF", "Hz"),
     "hpf_hz": ("HPF", "Hz"),
+    "speaker_distance_cm": ("Speaker Distance", "cm"),
+    # one row per run (Latency Reference <run>), after Speaker Distance
+    "latency_reference_ms": ("Latency Reference", "ms"),
     "click_threshold_factor": ("Click Threshold", "× SD"),
     "tone_threshold_factor": ("Tone Threshold", "× SD"),
     "estimated_threshold_db": ("Click Threshold (Visual)", "dB SPL"),
@@ -136,6 +168,14 @@ PARAMETER_LABELS: dict[str, tuple[str, str]] = {
     "p1_noise_factor": ("P1 Prominence", "× SD"),
     "max_dur_ms": ("Trace Duration", "ms"),
     "fit_index": ("Fit Index", ""),
+    # ABRA (shown for datasets analyzed with it); "points" are of its 244-point, 10 ms trace
+    "abra_filter": ("ABRA Filter", ""),
+    "abra_sigma_points": ("ABRA Smoothing (Gaussian sigma)", "points"),
+    "abra_peak_spacing_points": ("ABRA Minimum Peak Spacing", "points"),
+    "abra_trough_spacing_points": ("ABRA Minimum Trough Spacing", "points"),
+    "abra_start_points": ("ABRA Search Start Before Wave I", "points"),
+    "abra_n_peaks": ("ABRA Peaks", ""),
+    "abra_response_cutoff": ("ABRA Response Probability Cutoff", "0-1"),
     "scale": ("Scale", ""),
     "vscale": ("V Scale", ""),
 }
@@ -161,9 +201,10 @@ PARAMETER_HELP: dict[str, str] = {
     "lpf_hz": "Low-pass filter cutoff (Hz) applied to the waveforms before analysis.",
     "invert": "True flips the waveforms upside down (for recordings made with the leads "
     "reversed); False leaves them as recorded.",
-    "min_latency_ms": "P1 is never looked for earlier than this time (ms from the start of "
-    "the trace), at any level. Raise it if P1 is picked on an early bump. The polarity "
-    "check also starts here.",
+    "min_latency_ms": "P1 is never looked for earlier than this time (ms from the run's "
+    "Latency Reference, the stimulus onset), at any level. The default, -1 ms, is the start "
+    "of the trace. Raise it if P1 is picked on an early bump. The polarity check also "
+    "starts here.",
     "p1_first_window_ms": "At the highest level only, P1 is looked for from Minimum Latency "
     "to Minimum Latency plus this value (ms). P1 is the earliest peak there whose prominence "
     "is at least P1 Prominence x the baseline SD and at least 25% of the largest prominence "
@@ -176,7 +217,31 @@ PARAMETER_HELP: dict[str, str] = {
     "window ends at 2.00 ms. Latency grows as the level falls, so this is normally larger "
     "than P1 Window Start; too large a value may reach wave 2 near threshold.",
     "p1_noise_factor": "A peak counts as P1 (or as the wave-2 peak that ends the N1 search) "
-    "only if its prominence is at least this many baseline SDs (baseline: 20-25 ms).",
+    "only if its prominence is at least this many baseline SDs (baseline: 20-25 ms from the "
+    "start of the trace).",
+    "latency_reference_ms": "The time (ms from the start of the trace) of the electrical "
+    "stimulus onset; latencies, Minimum Latency, the P1 windows and the waveform time axis "
+    "are measured from it. Set for one run or for the whole dataset; when not set it comes "
+    "from the run's data: 1 ms for ABR4, and for pyabr3 1 ms plus the fraction of a sample "
+    "left when the record was cut 1 ms before the protocol's delay.",
+    "speaker_distance_cm": "Distance from the speaker to the ear (free field). The acoustic "
+    "delay it gives (at 344 m/s) is shown with it, for reference; it is not subtracted from "
+    "the latencies.",
+    "abra_filter": "True gives ABRA the traces filtered with LPF and HPF; False gives it the "
+    "unfiltered traces.",
+    "abra_sigma_points": "ABRA smooths each trace with a Gaussian of this SD before finding "
+    "its peaks. A point is one sample of ABRA's 244-point, 10 ms trace (0.041 ms).",
+    "abra_peak_spacing_points": "ABRA's peaks (waves I-V) must be at least this many points "
+    "apart (0.041 ms each).",
+    "abra_trough_spacing_points": "ABRA's troughs must be at least this many points apart "
+    "(0.041 ms each).",
+    "abra_start_points": "ABRA looks for peaks from this many points (0.041 ms each) before "
+    "the wave I time its network predicts.",
+    "abra_n_peaks": "How many of the largest peaks ABRA keeps (waves I to V).",
+    "abra_response_cutoff": "ABRA's threshold network gives each level's trace a response "
+    "probability from 0 to 1; the level is a response when it is above this cutoff. The "
+    "threshold is the lowest response level, going down until two levels in a row are not "
+    "responses. A higher cutoff asks for more certainty, so thresholds tend to rise.",
     "click_threshold_factor": "Threshold criterion for clicks: a response must reach this "
     "many baseline SDs (P1-N1 amplitude; also the old P-P method).",
     "tone_threshold_factor": "Threshold criterion for tones: a response must reach this "
@@ -211,7 +276,13 @@ PLOT_OPTION_CHOICES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("tracked", "Tracked only (magenta)"),
         ),
     ),
-    ("Time range", (("0-10", "0-10 ms"), ("0-12", "0-12 ms"), ("custom", "Custom..."))),
+    # bug fixed 2026-12-15: the ranges start at the trace start (-1 ms, from the stimulus
+    # onset), so the baseline before the stimulus is shown; keys are "start:end"
+    # ("Time range", (("0-10", "0-10 ms"), ("0-12", "0-12 ms"), ("custom", "Custom..."))),
+    (
+        "Time range",
+        (("-1:10", "-1 to 10 ms"), ("-1:12", "-1 to 12 ms"), ("custom", "Custom...")),
+    ),
     (
         "Y scale",
         (("y_auto", "Auto"),)
@@ -219,7 +290,7 @@ PLOT_OPTION_CHOICES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ),
 )
 # the Plot options checked at start (StackOptions' defaults)
-PLOT_OPTION_DEFAULTS: tuple[str, ...] = ("superimpose", "both", "0-10", "y_2")
+PLOT_OPTION_DEFAULTS: tuple[str, ...] = ("superimpose", "both", "-1:10", "y_2")
 SCOPE_TIP: str = (
     "Where the value comes from: session, subject or dataset (most specific wins), or "
     "'default (program)' when none is set."
@@ -654,6 +725,18 @@ class MainWindow(QtWidgets.QMainWindow):
         # the saved analysis for the stimulus chosen (show_selection loads it)
         self.stimulus_box.currentTextChanged.connect(lambda _text: self.show_selection())
         toolbar.addWidget(self.stimulus_box)
+        # the selected dataset's analysis method (detectors.METHODS), set for the dataset
+        toolbar.addWidget(QtWidgets.QLabel(" Analysis method "))
+        self.method_box: QtWidgets.QComboBox = QtWidgets.QComboBox()
+        for method, label in METHODS.items():
+            self.method_box.addItem(label, method)
+        self.method_box.setToolTip(
+            "How the selected dataset is analyzed: every subject of a dataset the same way. "
+            "Each method's saved analysis is kept, so changing it shows that method's results "
+            "(Analyze makes them)."
+        )
+        self.method_box.activated.connect(self.set_method)
+        toolbar.addWidget(self.method_box)
         self.analyze_action: QtGui.QAction = toolbar.addAction("Analyze", self.start_analysis)
         self.reanalyze_action: QtGui.QAction = toolbar.addAction(
             "Re-analyze subject", self.reanalyze_subject
@@ -680,6 +763,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 group.addAction(action)
                 action.triggered.connect(lambda _checked, key=key: self.set_plot_option(key))
                 self.plot_option_actions[key] = action
+        # a toggle, not one of a set of choices: a dashed line at the Minimum Latency
+        menu.addSection("Markers")
+        latency_action: QtGui.QAction = menu.addAction("Minimum latency line")
+        latency_action.setCheckable(True)
+        latency_action.setChecked(self.plot_options.show_min_latency)
+        latency_action.triggered.connect(lambda _checked: self.set_plot_option("min_latency"))
+        self.plot_option_actions["min_latency"] = latency_action
         options_button.setMenu(menu)
         toolbar.addWidget(options_button)
         font: QtGui.QFont = toolbar.font()  # 11 point, or 12 if that is already the size
@@ -691,7 +781,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def set_plot_option(self, key: str) -> None:
         """Apply a Plot options choice (a key of PLOT_OPTION_CHOICES) and redraw the
         waveforms; Export follows the same options. "custom" asks for the time range.
-        "show_excluded" and "hide_excluded" come from the Show excluded button."""
+        "show_excluded" and "hide_excluded" come from the Show excluded button, and
+        "min_latency" toggles the dashed Minimum Latency line."""
         options: StackOptions = self.plot_options
         if key in ("superimpose", "side_by_side"):
             options.superimpose = key == "superimpose"
@@ -699,11 +790,13 @@ class MainWindow(QtWidgets.QMainWindow):
             options.show_excluded = key == "show_excluded"
         elif key in MARKINGS:
             options.marking = key
+        elif key == "min_latency":  # toggled
+            options.show_min_latency = self.plot_option_actions["min_latency"].isChecked()
         elif key.startswith("y_"):  # the half-height of a row, µV, or "auto"
             options.y_scale_uv = None if key == "y_auto" else float(key[2:])
         elif key == "custom":
             text, ok = QtWidgets.QInputDialog.getText(
-                self, "Time range", "Start and end (ms), e.g. 0, 15:",
+                self, "Time range", "Start and end (ms from the stimulus), e.g. -1, 15:",
                 text=f"{options.window_ms[0]:g}, {options.window_ms[1]:g}",
             )  # fmt: skip
             try:
@@ -714,15 +807,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 if ok:
                     self.write_log(f"Time range: give a start and a later end, not {text!r}.")
                 # keep the range shown, and check its menu item again
-                shown: str = f"{options.window_ms[0]:g}-{options.window_ms[1]:g}"
+                shown: str = f"{options.window_ms[0]:g}:{options.window_ms[1]:g}"
                 self.plot_option_actions.get(shown, self.plot_option_actions["custom"]).setChecked(
                     True
                 )
                 return
             options.window_ms = (start, end)
-            self.plot_option_actions["custom"].setText(f"Custom ({start:g}-{end:g} ms)...")
+            self.plot_option_actions["custom"].setText(f"Custom ({start:g} to {end:g} ms)...")
         else:
-            start_text, end_text = key.split("-")
+            start_text, end_text = key.split(":")
             options.window_ms = (float(start_text), float(end_text))
         self.show_waveforms(self.shown_series)
 
@@ -1005,6 +1098,10 @@ class MainWindow(QtWidgets.QMainWindow):
         dataset, session_id = self.selected()
         if dataset is None:
             return
+        method: str = self.connection.execute(
+            "SELECT analysis_method FROM datasets WHERE name = ?", (dataset,)
+        ).fetchone()[0]
+        self.method_box.setCurrentIndex(self.method_box.findData(method))
         stimulus: str = STIMULI[self.stimulus_box.currentText()]
         if self.analysis is None or (self.analysis["dataset"], self.analysis["stimulus"]) != (
             dataset,
@@ -1032,10 +1129,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_parameters(self, dataset: str, session_id: int) -> None:
         """Fill the Parameters dock: every parameter with its value and the scope it comes
-        from, then the polarity check of each click run."""
-        dataset_id: int = self.connection.execute(
-            "SELECT dataset_id FROM datasets WHERE name = ?", (dataset,)
-        ).fetchone()[0]
+        from, then the polarity check of each click run.
+
+        The polarity check follows Sample Rate, and the latency reference of each run follows
+        Speaker Distance (the value set for the run or the dataset, else the one the run was
+        analyzed with, from its data). ABRA's settings are shown for datasets analyzed with
+        ABRA. The unit of a setting in points gives its length in ms, and Speaker
+        Distance's the acoustic delay."""
+        dataset_id: int
+        method: str
+        dataset_id, method = self.connection.execute(
+            "SELECT dataset_id, analysis_method FROM datasets WHERE name = ?", (dataset,)
+        ).fetchone()
         params: dict[str, tuple[object, str]] = resolve_params(
             self.connection, session_id, dataset_id
         )
@@ -1046,10 +1151,41 @@ class MainWindow(QtWidgets.QMainWindow):
         order: list[str] = [name for name in PARAMETER_LABELS if name not in ("scale", "vscale")]
         order += [name for name in self.parameter_names() if name not in PARAMETER_LABELS]
         order += ["scale", "vscale"]
-        # rows: (column or None for a polarity row, name shown, value, unit, from, help)
-        rows: list[tuple[str | None, str, str, str, str, str]] = []
+        # rows: (column or None for a polarity row, run_id or None, name shown, value, unit,
+        # from, help)
+        rows: list[tuple[str | None, int | None, str, str, str, str, str]] = []
         for name in order:
-            if name not in self.parameter_names():
+            if name not in self.parameter_names() or (
+                name.startswith("abra_") and method != "abra"
+            ):
+                continue
+            if name == "latency_reference_ms":  # one row per run
+                for run in self.connection.execute(
+                    "SELECT r.run_id, r.run_name, (SELECT a.latency_reference_ms FROM "
+                    "analysis_results a JOIN analyses n USING (analysis_id) WHERE "
+                    "a.run_id = r.run_id AND n.dataset_id = ? AND a.latency_reference_ms "
+                    "IS NOT NULL LIMIT 1) AS used FROM runs r WHERE r.session_id = ? AND "
+                    "r.include = 1 AND r.copy_of IS NULL AND lower(r.folder) NOT LIKE "
+                    "'interleaved_plateau_high%' ORDER BY r.run_name",
+                    (dataset_id, session_id),
+                ):
+                    reference: object = run_param(self.connection, run["run_id"], name)
+                    from_scope: str = "run"
+                    if reference is None and name in params:
+                        reference, from_scope = params[name]
+                    elif reference is None:
+                        reference, from_scope = run["used"], "from the data"
+                    rows.append(
+                        (
+                            name,
+                            run["run_id"],
+                            f"Latency Reference {run['run_name']:s}",
+                            "" if reference is None else f"{round(float(reference), 4)!s}",
+                            "ms",
+                            from_scope if reference is not None else "from the data (analyze)",
+                            PARAMETER_HELP[name],
+                        )
+                    )
                 continue
             value: object = ""
             source: str = "not set"
@@ -1060,7 +1196,15 @@ class MainWindow(QtWidgets.QMainWindow):
             if name in BOOLEAN_PARAMS and value != "" and value is not None:
                 value = bool(value)
             label, unit = PARAMETER_LABELS.get(name, (name, ""))
-            rows.append((name, label, f"{value!s}", unit, source, PARAMETER_HELP.get(name, "")))
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                if unit == "points":
+                    unit = f"points ({float(value) * ABRA_POINT_MS:.2f} ms)"
+                elif name == "speaker_distance_cm":
+                    delay_ms: float = float(value) / 100.0 / SOUND_SPEED_M_S * 1000.0
+                    unit = f"cm ({delay_ms:.3f} ms delay)"
+            rows.append(
+                (name, None, label, f"{value!s}", unit, source, PARAMETER_HELP.get(name, ""))
+            )
             if name == "sample_rate_hz":  # the polarity check of each click run comes next
                 for run in self.connection.execute(
                     "SELECT run_name, polarity_flag FROM runs WHERE session_id = ? "
@@ -1073,6 +1217,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     rows.append(
                         (
                             None,
+                            None,
                             f"Polarity {run['run_name']:s}",
                             outcome,
                             "",
@@ -1081,12 +1226,13 @@ class MainWindow(QtWidgets.QMainWindow):
                         )
                     )
         self.params_table.setRowCount(len(rows))
-        for row, (name, *texts, help_text) in enumerate(rows):
+        for row, (name, run_id, *texts, help_text) in enumerate(rows):
             for column, text in enumerate(texts):
                 cell: QtWidgets.QTableWidgetItem = QtWidgets.QTableWidgetItem(text)
                 self.params_table.setItem(row, column, cell)
             self.params_table.item(row, 0).setData(PARAM_ROLE, name)
             self.params_table.item(row, 0).setData(HELP_ROLE, help_text)
+            self.params_table.item(row, 0).setData(RUN_ROLE, run_id)
             if name is not None:
                 self.params_table.item(row, 3).setToolTip(SCOPE_TIP)
         self.params_table.resizeColumnsToContents()
@@ -1118,7 +1264,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def edit_parameter(self, row: int, column: int) -> None:
         """Ask for a new value of the clicked parameter value, and the scope to save it at.
-        The dialog opens just above the value, so the value stays visible."""
+        The dialog opens just above the value, so the value stays visible. ABRA's settings
+        can be set for the dataset only, and a latency reference for its run or the dataset;
+        changing an ABRA setting from its default asks to confirm."""
         dataset, session_id = self.selected()
         name: str | None = self.params_table.item(row, 0).data(PARAM_ROLE)
         if column != 1 or session_id is None or name not in self.parameter_names():
@@ -1139,7 +1287,17 @@ class MainWindow(QtWidgets.QMainWindow):
             value: QtWidgets.QLineEdit = QtWidgets.QLineEdit(current)
             form.addRow("Value (empty: clear)", value)
         scope: QtWidgets.QComboBox = QtWidgets.QComboBox()
-        scope.addItems(["session", "subject", "dataset"] if subject_id else ["session", "dataset"])
+        # bug fixed 2026-12-15: every parameter could be set for any scope; ABRA's settings
+        # are for a whole dataset, and a latency reference is per run
+        # scope.addItems(["session", "subject", "dataset"] if subject_id else ["session", "dataset"])
+        if name in DATASET_ONLY_PARAMS:
+            scope.addItems(["dataset"])
+        elif name == "latency_reference_ms":
+            scope.addItems(["run", "dataset"])
+        else:
+            scope.addItems(
+                ["session", "subject", "dataset"] if subject_id else ["session", "dataset"]
+            )
         form.addRow("Applies to", scope)
         buttons: QtWidgets.QDialogButtonBox = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.StandardButton.Ok
@@ -1162,9 +1320,46 @@ class MainWindow(QtWidgets.QMainWindow):
         dialog.setGeometry(x, y, dialog.width(), dialog.height())
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             text: str = choice.currentText() if name in BOOLEAN_PARAMS else value.text()
-            self.save_parameter(name, text, scope.currentText())
+            if name.startswith("abra_") and not self.confirm_abra_setting(name, text):
+                return
+            self.save_parameter(
+                name, text, scope.currentText(), self.params_table.item(row, 0).data(RUN_ROLE)
+            )
 
-    def save_parameter(self, name: str, text: str, scope: str) -> None:
+    def confirm_abra_setting(self, name: str, text: str) -> bool:
+        """Ask "Are you sure?" before an ABRA setting is changed from ABRA's own value.
+
+        Parameters
+        ----------
+        name : str
+            the ABRA setting (an analysis_params column starting with ``abra_``)
+        text : str
+            the value as typed; empty (clear: ABRA's value applies) needs no confirmation
+
+        Returns
+        -------
+        bool
+            True to save the value
+        """
+        default: object = READER_DEFAULTS[name]
+        try:
+            new: float = 1.0 if text.strip().lower() == "true" else (
+                0.0 if text.strip().lower() == "false" else float(text)
+            )  # fmt: skip
+        except ValueError:
+            return True  # save_parameter reports it
+        if text.strip() == "" or new == float(default):
+            return True
+        shown: str = f"{bool(default)!s}" if name in BOOLEAN_PARAMS else f"{default!s}"
+        answer: QtWidgets.QMessageBox.StandardButton = QtWidgets.QMessageBox.question(
+            self,
+            "Are you sure?",
+            f"{PARAMETER_LABELS[name][0]:s}: ABRA was trained and tested with {shown:s}. "
+            f"Results with {text.strip():s} may not match ABRA's. Change it?",
+        )
+        return answer == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def save_parameter(self, name: str, text: str, scope: str, run_id: int | None = None) -> None:
         """Save a parameter for the selected subject at a scope (session, subject or dataset),
         then show it and re-analyze the subject if its dataset is the one analyzed.
 
@@ -1175,7 +1370,9 @@ class MainWindow(QtWidgets.QMainWindow):
         text : str
             the value as typed; empty clears it at the scope
         scope : str
-            "session", "subject" or "dataset"
+            "session", "subject" or "dataset"; or "run", for one run of the subject
+        run_id : int | None, optional
+            the run, for scope "run"
         """
         dataset, session_id = self.selected()
         if name in BOOLEAN_PARAMS and text.strip().lower() not in ("true", "false", ""):
@@ -1191,6 +1388,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.write_log(f"{name:s}: '{text:s}' is not a number; not saved.")
             return
         scope_id: int = {
+            "run": run_id,
             "session": session_id,
             "subject": self.connection.execute(
                 "SELECT subject_id FROM sessions WHERE session_id = ?", (session_id,)
@@ -1351,8 +1549,9 @@ class MainWindow(QtWidgets.QMainWindow):
             by_run: bool = options.superimpose and column[0].frequency_hz is not None
             for one in column:
                 marked: str = " / ".join(
-                    f"<span style='color:{color}'>{value:.0f}</span>"
-                    for _, value, color in marked_thresholds(one, options)
+                    f"<span style='color:{color}'>{'ML ' if name == 'ML' else '':s}"
+                    f"{value:.0f}</span>"
+                    for name, value, color in marked_thresholds(one, options)
                 )
                 if not by_run:
                     draw_stack_pg(
@@ -1427,7 +1626,8 @@ class MainWindow(QtWidgets.QMainWindow):
         the fit threshold (solid) and the tracked threshold (dashed, the subject only) vs
         frequency, one line per subject through its frequencies in ascending order (the mean
         of the runs at a frequency recorded more than once), on a log axis labeled in kHz at
-        the octaves."""
+        the octaves. A method with its own threshold (ABRA's network: threshold_ml_db) adds
+        it as a dotted line (the subject only)."""
         self.io_plot.clear()
         results: pd.DataFrame = self.analysis["results"]
         # excluded runs and traces left out, and runs in an average (the average stands for
@@ -1465,7 +1665,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     # each run's thresholds at a frequency (one per row), then their mean
                     by_frequency: pd.DataFrame = (
                         run.groupby(["frequency_hz", "run"])[
-                            ["threshold_p1n1_db", "threshold_tracked_db"]
+                            ["threshold_p1n1_db", "threshold_tracked_db", "threshold_ml_db"]
                         ]
                         .first()
                         .groupby("frequency_hz")
@@ -1483,13 +1683,20 @@ class MainWindow(QtWidgets.QMainWindow):
                                 QtCore.Qt.PenStyle.DashLine,
                             )
                         )
+                        ml: np.ndarray = by_frequency["threshold_ml_db"].to_numpy(dtype=float)
+                        if np.any(np.isfinite(ml)):  # the method's own threshold: dotted
+                            curves.append((ml, QtCore.Qt.PenStyle.DotLine))
                 else:
                     x = run["spl"].to_numpy()
                     curves = [(run["p1n1_uv"].fillna(0.0).to_numpy(), QtCore.Qt.PenStyle.SolidLine)]
                 for y, style in curves:
+                    xs: np.ndarray = x
+                    if style == QtCore.Qt.PenStyle.DotLine:  # the frequencies it has one at
+                        finite: np.ndarray = np.isfinite(y)
+                        xs, y = x[finite], y[finite]
                     if pen is None:
                         self.io_plot.plot(
-                            x, y, pen=pg.mkPen(color, width=2.5, style=style), symbol="o",
+                            xs, y, pen=pg.mkPen(color, width=2.5, style=style), symbol="o",
                             symbolBrush=color if style == QtCore.Qt.PenStyle.SolidLine else None,
                             symbolPen=color, symbolSize=6,
                         )  # fmt: skip
@@ -1506,12 +1713,22 @@ class MainWindow(QtWidgets.QMainWindow):
             ]
             axis.setTicks([[(float(np.log10(f)), f"{f:g}") for f in octaves], []])
             self.io_plot.setLabel("bottom", "Frequency (kHz)")
-            self.io_plot.setLabel("left", "Threshold (dB SPL): fit solid, tracked dashed")
+            has_ml: bool = bool(mine["threshold_ml_db"].notna().any())
+            # bug fixed 2026-12-15: the line key in the axis label was cut off; it is in the
+            # title now
+            # self.io_plot.setLabel("left", "Threshold (dB SPL): fit solid, tracked dashed")
+            self.io_plot.setLabel("left", "Threshold (dB SPL)")
+            key: str = "fit solid, tracked dashed" + (", ML dotted" if has_ml else "")
         else:
             axis.setTicks(None)
             self.io_plot.setLabel("bottom", "Click level (dB SPL)")
             self.io_plot.setLabel("left", "Wave 1 P1-N1 (µV)")
-        self.io_plot.setTitle(f"{subject:s} ({group:s})")
+            key = ""
+        method: str = next(iter(mine["method"].dropna()), "")
+        shown: str = f" · {METHODS.get(method, method):s}" if method else ""
+        self.io_plot.setTitle(
+            f"{subject:s} ({group:s}){shown:s}" + (f"<br><small>{key:s}</small>" if key else "")
+        )
 
     def show_summary(self) -> None:
         """Draw the dataset summary of the last analysis in the Summaries dock."""
@@ -1560,6 +1777,60 @@ class MainWindow(QtWidgets.QMainWindow):
             self.exclude_action,
         ):
             action.setEnabled(not busy)
+        self.method_box.setEnabled(not busy)
+
+    def set_method(self, index: int) -> None:
+        """Set the analysis method of the selected dataset (the Analysis method list), and
+        show that method's saved analysis; the other methods' saved analyses are kept.
+        ABRA is refused, with the reason, when its packages or model files are missing.
+
+        Parameters
+        ----------
+        index : int
+            the chosen entry of the list
+        """
+        dataset, _ = self.selected()
+        method: str = self.method_box.itemData(index)
+        if dataset is None:
+            self.write_log("Select a dataset (or one of its subjects) to set its method.")
+            self.method_box.setCurrentIndex(0)
+            return
+        current: str = self.connection.execute(
+            "SELECT analysis_method FROM datasets WHERE name = ?", (dataset,)
+        ).fetchone()[0]
+        if method == current:
+            return
+        if method == "abra":
+            missing: list[str] = [
+                name for name in ("torch", "keras") if importlib.util.find_spec(name) is None
+            ]
+            folder: Path = abra_models_folder()
+            if missing or not all(Path(folder, f).is_file() for f in ABRA_MODEL_FILES):
+                reason: str = (
+                    f"{' and '.join(missing):s} not installed: run uv sync --group abra"
+                    if missing
+                    else f"ABRA's model files are not in {folder!s}; set abra_models in "
+                    "config/data_roots.toml"
+                )
+                QtWidgets.QMessageBox.warning(self, "ABRA is not available", reason)
+                self.method_box.setCurrentIndex(self.method_box.findData(current))
+                return
+        self.connection.execute(
+            "UPDATE datasets SET analysis_method = ? WHERE name = ?", (method, dataset)
+        )
+        self.connection.commit()
+        self.write_log(
+            f"{dataset:s}: analysis method {METHODS[method]:s} (the saved analyses of the other "
+            "methods are kept). Analyze makes this method's analysis."
+        )
+        stimulus: str = STIMULI[self.stimulus_box.currentText()]
+        self.load_saved(dataset, stimulus)
+        if self.analysis is None:  # nothing saved with this method yet
+            self.show_waveforms([])
+            self.io_plot.clear()
+            _, session_id = self.selected()
+            if session_id is not None:
+                self.show_parameters(dataset, session_id)
 
     def start_scan(self) -> None:
         """Scan every data root for new runs, then add subjects and dataset members."""
@@ -2007,7 +2278,8 @@ def draw_stack_pg(
     """Draw one series stacked by level into a pyqtgraph plot, as click_analysis.draw_stack
     does for the PDFs: the trace at the fit threshold red, at the tracked threshold magenta
     (red trace and magenta label when both are at one level), traces below the fit threshold
-    gray, P1/N1 marked wherever they were found.
+    gray, P1/N1 marked wherever they were found. With options.show_min_latency, a vertical
+    dashed line marks the series' Minimum Latency.
 
     Superimposed runs (run_color given) and the threshold marking options are drawn as
     click_analysis.stack_traces describes. The time axis has a tick every 1 ms, labeled
@@ -2063,11 +2335,20 @@ def draw_stack_pg(
                 [t_peak],
                 [y_peak],
                 pen=None,
-                symbol="t1" if kind == "p1" else "t",
-                symbolSize=7,
+                symbol="t1" if kind in ("p1", "peak") else "t",
+                symbolSize=7 if kind in ("p1", "n1") else 5,  # P1/N1 larger than waves II-V
                 symbolBrush=trace["color"],
                 symbolPen=trace["color"],
             )
+    if options.show_min_latency and np.isfinite(series.min_latency_ms):
+        plot.addItem(
+            pg.InfiniteLine(
+                pos=series.min_latency_ms,
+                angle=90,
+                pen=pg.mkPen(MIN_LATENCY_COLOR, width=1, style=QtCore.Qt.PenStyle.DashLine),
+            ),
+            ignoreBounds=True,
+        )
     plot.hideAxis("left")
     plot.setLabel("bottom", "Time (ms)")
     ticks, tick_labels = time_ticks(options.window_ms)

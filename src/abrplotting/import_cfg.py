@@ -37,6 +37,7 @@ from pathlib import Path
 from pyqtgraph import configfile as pgconfigfile
 
 from abrplotting.database import DATABASE_FILE, open_database
+from abrplotting.db_reader import ABR4_ONSET_MS
 from abrplotting.version import get_version_string
 
 CFG_ROOT: Path = Path(__file__).resolve().parents[3]  # the folder holding the lab's repositories
@@ -130,6 +131,10 @@ def to_columns(values: dict, review: list[tuple[str, str]], dataset: str, key: s
             continue
         column, factor = PARAMETER_FIELDS[field]
         columns[column] = value * factor
+        # bug fixed 2026-12-15: minimum_latency is from the start of the trace; times are now
+        # measured from the stimulus onset, ABR4_ONSET_MS into the trace (schema 9)
+        if column == "min_latency_ms":
+            columns[column] = round(columns[column] - ABR4_ONSET_MS, 6)
     return columns
 
 

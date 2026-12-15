@@ -120,6 +120,26 @@ def test_tone_summary() -> None:
     assert "1 excluded subjects not shown" in figure._suptitle.get_text()
 
 
+def test_tone_summary_ml_threshold() -> None:
+    """With ABRA's results, its own (ML) threshold is a dotted group mean with half-filled
+    symbols, in the legend; the title names the method."""
+    rows: list[dict] = [
+        {"subject": "s1", "group": "Sham", "excluded": False, "run": "r",
+         "frequency_hz": frequency, "spl": 80.0, "threshold_p1n1_db": 40.0,
+         "threshold_tracked_db": 45.0, "method": "abra", "threshold_ml_db": ml}
+        for frequency, ml in ((4000.0, 30.0), (16000.0, 20.0))
+    ]  # fmt: skip
+    results: pd.DataFrame = pd.DataFrame(rows, columns=list(RESULT_COLUMNS))
+    figure: Figure = plot_tone_summary(results, load_plot_styles(), "Reggie_NIHL")
+    ax = figure.axes[0]
+    dotted: list = [line for line in ax.get_lines() if line.get_linestyle() == ":"]
+    assert len(dotted) == 1 and list(dotted[0].get_ydata()) == [30.0, 20.0]
+    assert dotted[0].get_fillstyle() == "bottom"
+    labels: list[str] = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels[-1] == "ML (mean)"
+    assert "ABRA (machine learning)" in figure._suptitle.get_text()
+
+
 @pytest.mark.skipif(not ABR_ROOT.is_dir(), reason="ABR data volume not mounted")
 def test_tones_read_from_both_layouts(tmp_path: Path) -> None:
     """Tone runs are read from Tone/ (Reggie) and from the subject folder (2018), which the
@@ -263,3 +283,42 @@ def test_tone_grid_excluded_run_faded_or_hidden(tmp_path: Path) -> None:
     write_tone_grids([a, b, c], tmp_path / "grids.pdf", hidden)
     pages: list[bytes] = re.findall(rb"/Type\s*/Page\b(?!s)", (tmp_path / "grids.pdf").read_bytes())
     assert len(pages) == 1  # s1 only: s2's page has only an excluded run
+
+
+BNE18: str = "Tessa_BNE/01-24-2019_ABR_P50_BNE18_NF107Ai32"
+
+
+@pytest.mark.skipif(not ABR_ROOT.is_dir(), reason="ABR data volume not mounted")
+@pytest.mark.parametrize("method", ["tracker", "abra"])
+def test_levels_without_data_left_out(tmp_path: Path, method: str) -> None:
+    """BNE18's tone run has no data at 90 dB at 24 kHz and none at all at 32 kHz (ABR4 left
+    them empty): those are left out and reported, the other levels are analyzed, and nothing
+    stops the analysis (ABRA used to fail on the empty trace)."""
+    if method == "abra":
+        from abrplotting.detectors import abra
+
+        pytest.importorskip("torch")
+        if not Path(abra.models_folder(), abra.WAVE1_MODEL).is_file():
+            pytest.skip("ABRA's models are not installed")
+    connection: sqlite3.Connection = open_database(tmp_path / "test.sqlite")
+    scan_root(connection, "abr_data", ABR_ROOT, BNE18)
+    connection.execute(
+        "INSERT INTO datasets (dataset_id, name, analysis_method) VALUES (1, 'Tessa_BNE', ?)",
+        (method,),
+    )
+    connection.execute(
+        "INSERT INTO dataset_members (dataset_id, session_id) SELECT 1, session_id FROM sessions"
+    )
+    _, series, problems = analyze_dataset(
+        connection, "Tessa_BNE", {"abr_data": ABR_ROOT}, tmp_path / "csv", "tone"
+    )
+    found: dict[str, str] = {where: problem for _, where, problem in problems}
+    assert found["20190124-1054 24000 Hz"] == "no data at 90 dB: left out"
+    assert found["20190124-1054 32000 Hz"] == "no data at any level: left out"
+    assert not any(problem.startswith("not analyzed") for problem in found.values())
+    by_frequency: dict[float, LevelSeries] = {one.frequency_hz: one for one in series}
+    assert 32000.0 not in by_frequency
+    at_24k: LevelSeries = by_frequency[24000.0]
+    assert 90.0 not in at_24k.spls and len(at_24k.spls) == len(at_24k.waves_uv) == 8
+    assert np.all(np.isfinite(at_24k.waves_uv))
+    assert at_24k.threshold_tracked_db >= 50.0  # a real threshold, not a NaN criterion's

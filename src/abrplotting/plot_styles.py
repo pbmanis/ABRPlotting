@@ -7,6 +7,8 @@ Used by the click and tone summaries and by the GUI, so a group looks the same e
 import tomllib
 from pathlib import Path
 
+from matplotlib.markers import MarkerStyle
+
 PLOT_STYLES_FILE: Path = Path(__file__).resolve().parents[2] / "config" / "plot_styles.toml"
 # colors for groups without a style, assigned in this order (matplotlib "tab10")
 DEFAULT_COLORS: tuple[str, ...] = (
@@ -15,6 +17,9 @@ DEFAULT_COLORS: tuple[str, ...] = (
 )  # fmt: skip
 OVERFLOW_COLOR: str = "#555555"  # for groups beyond DEFAULT_COLORS
 NO_GROUP: str = "no group"  # the label for members without a group
+# markers drawn as lines only cannot be shown filled or open (the summaries tell thresholds
+# apart that way): their filled forms, and "o" for any other
+FILLED_MARKERS: dict[str, str] = {"x": "X", "+": "P"}
 
 
 def load_plot_styles(path: Path = PLOT_STYLES_FILE) -> dict:
@@ -41,7 +46,9 @@ def group_looks(
     """Order the groups present in a plot and give each its color and marker.
 
     Groups follow the dataset's group_order, then the others sorted. Groups without a style
-    take DEFAULT_COLORS in that order (OVERFLOW_COLOR beyond them) and the "o" marker.
+    take DEFAULT_COLORS in that order (OVERFLOW_COLOR beyond them) and the "o" marker. A
+    marker drawn as lines only ("x", "+", "|", "1", ...) is replaced by a filled one
+    (FILLED_MARKERS, else "o"), so that it can be shown filled or open.
 
     Parameters
     ----------
@@ -66,7 +73,12 @@ def group_looks(
     looks: dict[str, tuple[str, str]] = {}
     for group in order:
         if group in styles["groups"]:
-            looks[group] = (styles["groups"][group]["color"], styles["groups"][group]["marker"])
+            # bug fixed 2026-12-15: line-only markers ("x") look the same filled and open
+            # looks[group] = (styles["groups"][group]["color"], styles["groups"][group]["marker"])
+            marker: str = styles["groups"][group]["marker"]
+            if not MarkerStyle(marker).is_filled():
+                marker = FILLED_MARKERS.get(marker, "o")
+            looks[group] = (styles["groups"][group]["color"], marker)
         else:
             i: int = unstyled.index(group)
             looks[group] = (DEFAULT_COLORS[i] if i < len(DEFAULT_COLORS) else OVERFLOW_COLOR, "o")

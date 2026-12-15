@@ -15,6 +15,7 @@ import pytest  # noqa: E402
 from PyQt6 import QtCore, QtTest, QtWidgets  # noqa: E402
 
 from abrplotting.database import open_database  # noqa: E402
+from abrplotting.click_analysis import ML_COLOR  # noqa: E402
 from abrplotting.dataset_analysis import RESULT_COLUMNS, LevelSeries, save_analysis  # noqa: E402
 from abrplotting.gui.main_window import (  # noqa: E402
     HASH_CHARS,
@@ -22,6 +23,7 @@ from abrplotting.gui.main_window import (  # noqa: E402
     HELP_ROLE,
     MEMBER_ROLE,
     PARAM_ROLE,
+    RUN_ROLE,
     MainWindow,
     ScaleBar,
     TraceCurve,
@@ -155,11 +157,15 @@ def test_tree_marks_excluded(window: MainWindow) -> None:
 
 
 def parameter_rows(main: MainWindow) -> dict[str, tuple[str, str]]:
-    """Parameter (its column; the name shown for a polarity row) -> (value, scope) as the
-    Parameters dock shows them."""
+    """Parameter (its column; the name shown for a polarity row or a run's row) -> (value,
+    scope) as the Parameters dock shows them."""
     table: QtWidgets.QTableWidget = main.params_table
     return {
-        (table.item(r, 0).data(PARAM_ROLE) or table.item(r, 0).text()): (
+        (
+            table.item(r, 0).text()
+            if table.item(r, 0).data(RUN_ROLE) is not None
+            else table.item(r, 0).data(PARAM_ROLE) or table.item(r, 0).text()
+        ): (
             table.item(r, 1).text(),
             table.item(r, 3).text(),
         )
@@ -177,7 +183,7 @@ def test_selecting_shows_parameters(window: MainWindow) -> None:
         "hpf_hz": ("300.0", "dataset"),
         "invert": ("True", "dataset"),
         "lpf_hz": ("3000.0", "dataset"),
-        "min_latency_ms": ("0.0", "default (program)"),
+        "min_latency_ms": ("-1.0", "default (program)"),  # the trace start
         "p1_after_ms": ("0.5", "default (program)"),
         "p1_noise_factor": ("2.5", "default (program)"),
         "max_dur_ms": ("", "not set"),
@@ -194,15 +200,77 @@ def test_parameter_order_and_units(window: MainWindow) -> None:
     table: QtWidgets.QTableWidget = window.params_table
     names: list[str] = [table.item(r, 0).text() for r in range(table.rowCount())]
     assert names[:4] == ["Average Repeats", "Sample Rate", "Polarity 20241113-1315", "Invert"]
-    assert names[4:9] == [
-        "LPF", "HPF", "Click Threshold", "Tone Threshold", "Click Threshold (Visual)",
+    # the latency reference of each run follows Speaker Distance
+    references: list[str] = [name for name in names if name.startswith("Latency Reference ")]
+    assert "Latency Reference 20241113-1315" in references
+    assert names[4 : 7 + len(references) + 3] == [
+        "LPF", "HPF", "Speaker Distance", *references,
+        "Click Threshold", "Tone Threshold", "Click Threshold (Visual)",
     ]  # fmt: skip
     assert names[-2:] == ["Scale", "V Scale"]
+    assert not any(name.startswith("ABRA") for name in names)  # not an ABRA dataset
     units: dict[str, str] = {names[r]: table.item(r, 2).text() for r in range(len(names))}
     assert (units["LPF"], units["Click Threshold"], units["Minimum Latency"]) == (
         "Hz", "× SD", "ms",
     )  # fmt: skip
     assert units["Click Threshold (Visual)"] == "dB SPL"
+
+
+def test_latency_reference_and_speaker_distance(window: MainWindow) -> None:
+    """A run's latency reference comes from its data until it is set for the run (or the
+    dataset); Speaker Distance shows its acoustic delay."""
+    window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
+    rows: dict[str, tuple[str, str]] = parameter_rows(window)
+    assert rows["Latency Reference 20241113-1315"] == ("", "from the data (analyze)")
+    table: QtWidgets.QTableWidget = window.params_table
+    row: int = next(
+        r for r in range(table.rowCount())
+        if table.item(r, 0).text() == "Latency Reference 20241113-1315"
+    )  # fmt: skip
+    run_id: int = table.item(row, 0).data(RUN_ROLE)
+    window.save_parameter("latency_reference_ms", "1.034", "run", run_id)
+    assert parameter_rows(window)["Latency Reference 20241113-1315"] == ("1.034", "run")
+    window.save_parameter("speaker_distance_cm", "5", "dataset")
+    units: dict[str, str] = {
+        table.item(r, 0).text(): table.item(r, 2).text() for r in range(table.rowCount())
+    }
+    assert units["Speaker Distance"] == "cm (0.145 ms delay)"
+
+
+def test_abra_settings_for_abra_datasets(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ABRA's settings are shown for a dataset analyzed with ABRA, in points with their
+    length in ms; they are set for the dataset only, and changing one from ABRA's value
+    asks to confirm."""
+    window.connection.execute("UPDATE datasets SET analysis_method = 'abra'")
+    window.connection.commit()
+    window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
+    table: QtWidgets.QTableWidget = window.params_table
+    rows: dict[str, int] = {table.item(r, 0).text(): r for r in range(table.rowCount())}
+    spacing: int = rows["ABRA Minimum Peak Spacing"]
+    assert table.item(spacing, 1).text() == "18"
+    assert table.item(spacing, 2).text() == "points (0.74 ms)"
+    assert table.item(rows["ABRA Filter"], 1).text() == "True"
+    scopes: list[list[str]] = []
+    asked: list[str] = []
+
+    def record(dialog: QtWidgets.QDialog) -> int:
+        box: QtWidgets.QComboBox = dialog.findChildren(QtWidgets.QComboBox)[-1]
+        scopes.append([box.itemText(i) for i in range(box.count())])
+        dialog.findChild(QtWidgets.QLineEdit).setText("20")
+        return QtWidgets.QDialog.DialogCode.Accepted
+
+    def question(*args: object) -> QtWidgets.QMessageBox.StandardButton:
+        asked.append(str(args[1]))
+        return QtWidgets.QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QtWidgets.QDialog, "exec", record)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+    window.edit_parameter(spacing, 1)
+    assert scopes == [["dataset"]]
+    assert asked == ["Are you sure?"]
+    assert parameter_rows(window)["abra_peak_spacing_points"] == ("18", "default (program)")
 
 
 def test_save_parameter(window: MainWindow, tmp_path: Path) -> None:
@@ -221,7 +289,7 @@ def test_save_parameter(window: MainWindow, tmp_path: Path) -> None:
     ).fetchone() == (3.5,)
     connection.close()
     window.save_parameter("min_latency_ms", "", "session")
-    assert parameter_rows(window)["min_latency_ms"] == ("0.0", "default (program)")
+    assert parameter_rows(window)["min_latency_ms"] == ("-1.0", "default (program)")
     window.save_parameter("p1_after_ms", "late", "session")
     assert "not a number" in window.log.toPlainText()
     assert parameter_rows(window)["p1_after_ms"] == ("0.5", "default (program)")
@@ -325,6 +393,33 @@ def test_tone_io_one_line_per_subject(window: MainWindow) -> None:
     assert curves[1].getData()[1] == pytest.approx([85.0, 65.0, 50.0, 75.0])
     major, _ = window.io_plot.getAxis("bottom")._tickLevels
     assert [text for _, text in major] == ["2", "4", "8", "16"]
+
+
+def test_tone_io_ml_threshold_dotted(window: MainWindow) -> None:
+    """A method's own threshold (ABRA: threshold_ml_db) is a third, dotted line for the
+    subject, through the frequencies that have one; the axis label says so."""
+    rows: list[dict] = [
+        {"dataset": DATASET, "subject": "s1", "group": "Sham", "excluded": False,
+         "run": "2025-07-29_000", "run_excluded": False, "in_average": False,
+         "trace_excluded": False, "frequency_hz": frequency, "spl": 80.0,
+         "threshold_p1n1_db": 50.0, "threshold_tracked_db": 55.0, "threshold_ml_db": ml}
+        for frequency, ml in ((4000.0, 40.0), (8000.0, np.nan), (16000.0, 30.0))
+    ]  # fmt: skip
+    window.analysis = {
+        "dataset": DATASET,
+        "stimulus": "tone",
+        "results": pd.DataFrame(rows, columns=list(RESULT_COLUMNS)),
+    }
+    window.show_io("s1")
+    curves: list = window.io_plot.getPlotItem().listDataItems()
+    assert len(curves) == 3  # fit, tracked and ML
+    assert curves[2].opts["pen"].style() == QtCore.Qt.PenStyle.DotLine
+    x, y = curves[2].getData()
+    assert 10.0**x == pytest.approx([4.0, 16.0]) and y == pytest.approx([40.0, 30.0])
+    assert "ML dotted" in window.io_plot.getPlotItem().titleLabel.text  # the line key
+    window.analysis["results"]["method"] = "abra"
+    window.show_io("s1")
+    assert "ABRA (machine learning)" in window.io_plot.getPlotItem().titleLabel.text
 
 
 def test_exclusion_is_saved_and_shown(window: MainWindow, tmp_path: Path) -> None:
@@ -478,6 +573,94 @@ def test_saved_analysis_is_loaded_and_marked_stale(
     main.close()
 
 
+def test_methods_side_by_side(
+    app: QtWidgets.QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each method's saved analysis is kept; the Analysis method list sets the dataset's
+    method and shows that method's analysis (none yet: empty)."""
+    make_catalog(tmp_path / "catalog.sqlite")
+    one: LevelSeries = next(
+        s for s in synthetic_analysis()["series"] if s.subject == "CBA_F_N002_p27_NT"
+    )
+    one.run_id, one.wave1_pn_uv = 1, np.array([0.2, 1.0])
+    one.excluded_levels, one.sweeps = np.array([False, False]), np.array([800.0, 800.0])
+    connection: sqlite3.Connection = open_database(tmp_path / "catalog.sqlite")
+    cache: Path = tmp_path / "results" / DATASET / "cache"
+    save_analysis(connection, 1, 1, "click", [one], [], cache)  # the tracker's
+    connection.commit()
+    connection.close()
+    main: MainWindow = MainWindow(
+        tmp_path / "catalog.sqlite", {"abr_data": tmp_path / "data"}, tmp_path / "results"
+    )
+    monkeypatch.setattr(main, "reanalyze_subject", lambda: None)
+    main.tree.setCurrentItem(member_items(main)["CBA_F_N002_p27_NT"])
+    assert main.method_box.currentData() == "tracker"
+    assert len(main.analysis["series"]) == 1
+    # ABRA "installed": its analysis is not saved yet, so nothing is shown
+    monkeypatch.setattr(
+        "abrplotting.gui.main_window.abra_models_folder", lambda: tmp_path / "models"
+    )
+    (tmp_path / "models").mkdir()
+    for name in ("waveI_cnn.pth", "abr_thresholding.keras"):
+        (tmp_path / "models" / name).write_bytes(b"")
+    main.method_box.setCurrentIndex(main.method_box.findData("abra"))
+    main.set_method(main.method_box.currentIndex())
+    assert main.connection.execute("SELECT analysis_method FROM datasets").fetchone()[0] == "abra"
+    assert main.analysis is None and len(main.waveforms.ci.items) == 0
+    names: list[str] = [
+        main.params_table.item(r, 0).text() for r in range(main.params_table.rowCount())
+    ]
+    assert "ABRA Response Probability Cutoff" in names  # ABRA's settings are shown now
+    # back to the tracker: its saved analysis was kept
+    main.method_box.setCurrentIndex(main.method_box.findData("tracker"))
+    main.set_method(main.method_box.currentIndex())
+    assert main.analysis is not None and len(main.analysis["series"]) == 1
+    main.close()
+
+
+def test_abra_refused_when_not_installed(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Choosing ABRA without its packages says why, and leaves the method as it was."""
+    window.tree.setCurrentItem(member_items(window)["CBA_F_N002_p27_NT"])
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    warned: list[str] = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", lambda parent, title, text: warned.append(text)
+    )
+    window.method_box.setCurrentIndex(window.method_box.findData("abra"))
+    window.set_method(window.method_box.currentIndex())
+    assert warned and "uv sync --group abra" in warned[0]
+    assert window.method_box.currentData() == "tracker"
+    assert window.connection.execute("SELECT analysis_method FROM datasets").fetchone()[0] == (
+        "tracker"
+    )
+
+
+def test_abra_peaks_drawn(window: MainWindow) -> None:
+    """A method's further peaks (ABRA's waves II-V) and troughs are marked, smaller than P1
+    and N1, only at the levels it counts as responses; its own threshold is listed (ML) in
+    the column title."""
+    one: LevelSeries = tone_run("20180223-1131", 4000.0, [30.0, 50.0, 70.0])
+    one.extra = {
+        "peaks_ms": [None, [3.25, 4.25, 5.25], [3.25, 4.25, 5.25]],
+        "troughs_ms": [None, [3.75, 4.75, None], [3.75, 4.75, 5.75]],
+        "response": [False, True, True],  # 30 dB is not a response: nothing marked there
+    }
+    one.threshold_ml_db = 50.0
+    window.show_waveforms([one])
+    plot: pg.PlotItem = next(iter(window.waveforms.ci.items))
+    sizes: list[int] = [
+        item.opts["symbolSize"]
+        for item in plot.items
+        if isinstance(item, pg.PlotDataItem) and item.opts.get("symbol") is not None
+    ]
+    # P1/N1 at 50 and 70 dB only (size 7); waves II-III there and their troughs: 2+1, 2+2
+    assert sizes.count(7) == 4 and sizes.count(5) == 7
+    assert ML_COLOR.lower() in plot.titleLabel.text.lower()  # the ML threshold, dark gold
+    assert "ML 50" in plot.titleLabel.text
+
+
 def test_export(window: MainWindow, tmp_path: Path) -> None:
     """Export writes the results, problems, summary and stacks for the dataset."""
     window.analysis_done(synthetic_analysis())
@@ -607,6 +790,38 @@ def tone_run(run: str, frequency: float, spls: list[float]) -> LevelSeries:
     )  # fmt: skip
 
 
+def test_baseline_before_stimulus_shown(window: MainWindow) -> None:
+    """The default time range starts 1 ms before the stimulus (the start of the trace), so
+    the baseline before it is shown for every run."""
+    assert window.plot_option_actions["-1:10"].isChecked()
+    one: LevelSeries = tone_run("20180223-1131", 4000.0, [30.0, 50.0, 70.0])
+    one.t_ms = one.t_ms - 1.0032  # a pyabr3 run: the trace starts just before -1 ms
+    window.show_waveforms([one])
+    plot: pg.PlotItem = next(iter(window.waveforms.ci.items))
+    assert plot.vb.viewRange()[0][0] == pytest.approx(-1.0)
+    curve = next(item for item in plot.items if isinstance(item, TraceCurve))
+    assert curve.xData[0] == pytest.approx(-1.0, abs=0.03)  # drawn from -1 ms
+
+
+def test_min_latency_line(window: MainWindow) -> None:
+    """Plot options > Minimum latency line draws a vertical dashed line at each series'
+    Minimum Latency, and removes it again; it is off at the start."""
+    one: LevelSeries = tone_run("20180223-1131", 4000.0, [30.0, 50.0, 70.0])
+    one.min_latency_ms = 1.2
+
+    def lines() -> list[float]:
+        plot: pg.PlotItem = next(iter(window.waveforms.ci.items))
+        return [item.value() for item in plot.items if isinstance(item, pg.InfiniteLine)]
+
+    window.show_waveforms([one])
+    assert not window.plot_options.show_min_latency and lines() == []
+    window.plot_option_actions["min_latency"].trigger()
+    assert window.plot_options.show_min_latency
+    assert lines() == [pytest.approx(1.2)]
+    window.plot_option_actions["min_latency"].trigger()
+    assert lines() == []
+
+
 def test_y_scale(window: MainWindow) -> None:
     """Y scale ±2 µV (the default) puts the levels 4 µV apart; Auto scales from the largest
     peak-to-peak amplitude, and a choice sets it to 2 * the half-height."""
@@ -704,16 +919,16 @@ def test_plot_options(window: MainWindow) -> None:
     assert sorted(labels) == ["30", "50", "70", "70", "90"]  # both runs' labels, 70 twice
     ticks = plot.getAxis("bottom")._tickLevels
     assert [text for _, text in ticks[0]] == ["0", "5", "10"]
-    assert len(ticks[1]) == 8  # unlabeled ticks every 1 ms
+    assert len(ticks[1]) == 9  # unlabeled ticks every 1 ms, from -1 ms
     window.set_plot_option("side_by_side")
     assert len(window.waveforms.ci.items) == 3
-    window.set_plot_option("0-12")
+    window.set_plot_option("-1:12")
     plot = next(iter(window.waveforms.ci.items))
     # bug fixed 2026-12-11: the room for labels now depends on the column width (at least 2 ms)
     # assert plot.vb.viewRange()[0][1] == pytest.approx(14.0)  # 12 ms plus room for labels
     assert plot.vb.viewRange()[0][1] >= 14.0  # 12 ms plus room for labels
     window.set_plot_option("superimpose")
-    window.set_plot_option("0-10")
+    window.set_plot_option("-1:10")
 
 
 def test_level_labels_fit_in_clipped_plots(app: QtWidgets.QApplication, window: MainWindow) -> None:

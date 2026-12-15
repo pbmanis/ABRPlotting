@@ -33,14 +33,20 @@ from matplotlib.markers import MarkerStyle
 
 from abrplotting.database import DATABASE_FILE, open_database
 from abrplotting.dataset_analysis import LevelSeries, analyze_dataset
+from abrplotting.detectors import METHODS
 from abrplotting.plot_styles import NO_GROUP, group_looks, load_plot_styles
 from abrplotting.scan_data import load_data_roots, load_results_root
 from abrplotting.version import get_version_string
 
-STACK_WINDOW_MS: tuple[float, float] = (0.0, 10.0)  # time shown in the waveform stacks
+# bug fixed 2026-12-15: times are from the stimulus onset, so a window from 0 hid the
+# 1 ms of baseline before it; the window starts at the start of the trace
+# STACK_WINDOW_MS: tuple[float, float] = (0.0, 10.0)  # time shown in the waveform stacks
+STACK_WINDOW_MS: tuple[float, float] = (-1.0, 10.0)  # time shown in the waveform stacks
 STACK_SPACING: float = 0.7  # trace spacing, as a fraction of the largest peak-to-peak
 FIT_COLOR: str = "#C62828"  # red: the threshold from the Hill fit to the P1-N1 amplitudes
 TRACKED_COLOR: str = "#C000C0"  # magenta: the tracked threshold (see p1n1_threshold)
+LEGEND_MARKER_COLOR: str = "#777777"  # the gray symbols in the summaries' threshold legends
+ML_COLOR: str = "#B8860B"  # dark gold: a method's own threshold (ABRA's network); no run uses it
 THRESHOLD_COLOR: str = FIT_COLOR  # the threshold trace in stacks and grids (the fit)
 BELOW_COLOR: str = "#9E9E9E"  # traces below threshold
 # superimposed runs: one color per run, in run order; not red or magenta (the thresholds)
@@ -76,6 +82,8 @@ class StackOptions:
     y_scale_uv : float | None
         the half-height of each level's row, µV (traces 2 * y_scale_uv apart), or None to
         scale from the largest peak-to-peak amplitude (STACK_SPACING)
+    show_min_latency : bool
+        a vertical dashed line at the series' Minimum Latency (LevelSeries.min_latency_ms)
     """
 
     superimpose: bool = True
@@ -83,6 +91,10 @@ class StackOptions:
     window_ms: tuple[float, float] = STACK_WINDOW_MS
     show_excluded: bool = True
     y_scale_uv: float | None = 2.0
+    show_min_latency: bool = False
+
+
+MIN_LATENCY_COLOR: str = "#757575"  # the dashed Minimum Latency line (show_min_latency)
 
 
 def plot_click_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Figure:
@@ -102,7 +114,9 @@ def plot_click_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Fig
     Figure
         panel A: wave 1 P1-N1 amplitude (tracked picks; 0 where no P1 was found) vs level,
         one thin line per run and the group mean; panel B: the thresholds of each run by
-        group, from the Hill fit (filled, red median) and tracked (open, magenta median)
+        group, from the Hill fit (filled, red median) and tracked (open, magenta median),
+        and the method's own (ABRA's network: half-filled, gold median) where the results
+        have it. The title names the analysis method.
     """
     # excluded subjects, runs and traces left out (run_excluded, trace_excluded empty: not
     # excluded), and runs in an average (the average stands for them)
@@ -116,6 +130,13 @@ def plot_click_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Fig
     n_excluded: int = results.loc[results["excluded"], "subject"].nunique()
     order, looks = group_looks(styles, dataset, list(included["group"]))
 
+    has_ml: bool = bool(included["threshold_ml_db"].notna().any())
+    columns: list[str] = ["threshold_p1n1_db", "threshold_tracked_db"] + (
+        ["threshold_ml_db"] if has_ml else []
+    )
+    # where each threshold's points sit around the group's position, and its median's half-width
+    offsets: tuple[float, ...] = (-0.22, 0.0, 0.22) if has_ml else (-0.17, 0.17)
+    half: float = 0.1 if has_ml else 0.15
     figure: Figure = Figure(figsize=(9.0, 4.0), layout="constrained")
     ax_io, ax_thr = figure.subplots(1, 2, width_ratios=[1.4, 1.0])
     for i, group in enumerate(order):
@@ -132,38 +153,60 @@ def plot_click_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Fig
             mean.index, mean["mean"], yerr=mean["sem"], color=color, marker=marker,
             markersize=5, linewidth=2.0, capsize=2, label=f"{group:s} (n={n_subjects:d})",
         )  # fmt: skip
-        runs: pd.DataFrame = data.groupby(["subject", "run"])[
-            ["threshold_p1n1_db", "threshold_tracked_db"]
-        ].first()
+        runs: pd.DataFrame = data.groupby(["subject", "run"])[columns].first()
         jitter: np.ndarray = np.random.default_rng(i).uniform(-0.07, 0.07, len(runs))
         filled: bool = MarkerStyle(marker).is_filled()
         # fit: filled points (a black edge sets off filled markers; "x", "+" cannot have one)
         edge: dict = {"edgecolors": "black", "linewidths": 0.4} if filled else {}
-        ax_thr.scatter(i - 0.17 + jitter, runs["threshold_p1n1_db"], color=color, marker=marker,
-                       s=24, zorder=3, **edge)  # fmt: skip
-        ax_thr.hlines(runs["threshold_p1n1_db"].median(), i - 0.32, i - 0.02, color=FIT_COLOR,
-                      linewidth=1.8)  # fmt: skip
+        ax_thr.scatter(i + offsets[0] + jitter, runs["threshold_p1n1_db"], color=color,
+                       marker=marker, s=24, zorder=3, **edge)  # fmt: skip
+        ax_thr.hlines(runs["threshold_p1n1_db"].median(), i + offsets[0] - half,
+                      i + offsets[0] + half, color=FIT_COLOR, linewidth=1.8)  # fmt: skip
         # tracked: open points
         open_marker: dict = (
             {"facecolors": "none", "edgecolors": color, "linewidths": 1.0}
             if filled
             else {"color": color}
         )
-        ax_thr.scatter(i + 0.17 + jitter, runs["threshold_tracked_db"], marker=marker, s=24,
-                       zorder=3, **open_marker)  # fmt: skip
-        ax_thr.hlines(runs["threshold_tracked_db"].median(), i + 0.02, i + 0.32,
-                      color=TRACKED_COLOR, linewidth=1.8)  # fmt: skip
+        ax_thr.scatter(i + offsets[1] + jitter, runs["threshold_tracked_db"], marker=marker,
+                       s=24, zorder=3, **open_marker)  # fmt: skip
+        ax_thr.hlines(runs["threshold_tracked_db"].median(), i + offsets[1] - half,
+                      i + offsets[1] + half, color=TRACKED_COLOR, linewidth=1.8)  # fmt: skip
+        if has_ml:  # the method's own: half-filled points
+            ax_thr.plot(i + offsets[2] + jitter, runs["threshold_ml_db"], linestyle="none",
+                        marker=marker, markersize=5.5, fillstyle="bottom", color=color,
+                        markerfacecoloralt="white", zorder=3)  # fmt: skip
+            ax_thr.hlines(runs["threshold_ml_db"].median(), i + offsets[2] - half,
+                          i + offsets[2] + half, color=ML_COLOR, linewidth=1.8)  # fmt: skip
     ax_io.set_xlabel("Click level (dB SPL)")
     ax_io.set_ylabel("Wave 1 P1-N1 amplitude (µV)")
     ax_io.legend(fontsize=7, frameon=False)
-    ax_thr.legend(
-        handles=[
-            Line2D([], [], color=FIT_COLOR, lw=1.8, label="fit (filled; median)"),
-            Line2D([], [], color=TRACKED_COLOR, lw=1.8, label="tracked (open; median)"),
-        ],
-        fontsize=7,
-        frameon=False,
-    )
+    # bug fixed 2026-12-15: the legend showed only the median lines' colors, not the symbols
+    # that tell the thresholds apart
+    # ax_thr.legend(
+    #     handles=[
+    #         Line2D([], [], color=FIT_COLOR, lw=1.8, label="fit (filled; median)"),
+    #         Line2D([], [], color=TRACKED_COLOR, lw=1.8, label="tracked (open; median)"),
+    #     ],
+    #     fontsize=7,
+    #     frameon=False,
+    # )
+    legend: list[Line2D] = [
+        Line2D([], [], color=FIT_COLOR, lw=1.8, marker="o", markersize=6,
+               markerfacecolor=LEGEND_MARKER_COLOR, markeredgecolor="black",
+               label="fit (filled; median)"),
+        Line2D([], [], color=TRACKED_COLOR, lw=1.8, marker="o", markersize=6,
+               markerfacecolor="none", markeredgecolor=LEGEND_MARKER_COLOR,
+               label="tracked (open; median)"),
+    ]  # fmt: skip
+    if has_ml:
+        legend.append(
+            Line2D([], [], color=ML_COLOR, lw=1.8, marker="o", markersize=6,
+                   fillstyle="bottom", markerfacecolor=LEGEND_MARKER_COLOR,
+                   markerfacecoloralt="white", markeredgecolor=LEGEND_MARKER_COLOR,
+                   label="ML (half-filled; median)")
+        )  # fmt: skip
+    ax_thr.legend(handles=legend, fontsize=7, frameon=False)
     ax_thr.set_xticks(range(len(order)), order, rotation=30, ha="right")
     ax_thr.set_ylabel("Click threshold (dB SPL)")
     for ax, label in ((ax_io, "A"), (ax_thr, "B")):
@@ -171,7 +214,11 @@ def plot_click_summary(results: pd.DataFrame, styles: dict, dataset: str) -> Fig
         ax.grid(axis="y", color="#DDDDDD", linewidth=0.5)
         ax.set_title(label, loc="left", fontweight="bold")
     excluded_note: str = f"; {n_excluded:d} excluded subjects not shown" if n_excluded else ""
-    figure.suptitle(f"{dataset:s}: click ABRs (mean ± SEM; bars are medians){excluded_note:s}")
+    methods: list[str] = [METHODS.get(m, str(m)) for m in results["method"].dropna().unique()]
+    method_note: str = f", {', '.join(methods):s}" if methods else ""
+    figure.suptitle(
+        f"{dataset:s}: click ABRs{method_note:s} (mean ± SEM; bars are medians){excluded_note:s}"
+    )
     return figure
 
 
@@ -315,12 +362,31 @@ def stack_traces(
             if label_color == BELOW_COLOR:
                 label_color = "black"
         peaks: list[tuple[str, float, float]] = []
+        # a method that tells responses apart (ABRA: extra "response") marks its peaks only
+        # at the levels it counts as responses
+        not_response: bool = (
+            series.extra is not None
+            and series.extra.get("response") is not None
+            and not series.extra["response"][j]
+        )
         for times, kind in ((series.p1_ms, "p1"), (series.n1_ms, "n1")):
-            if excluded[j]:  # no picks marked on excluded traces (a run's are still picked)
-                break
+            if excluded[j] or not_response:  # no picks marked on excluded traces (a run's
+                break  # are still picked), nor where the method sees no response
             if np.isfinite(times[j]) and options.window_ms[0] <= times[j] <= options.window_ms[1]:
                 k: int = int(np.argmin(np.abs(t - times[j])))
                 peaks.append((kind, float(t[k]), float(waves[j, k] + offset)))
+        # a method's further peaks and troughs (ABRA: waves II-V), after P1 and N1
+        if (
+            series.extra is not None
+            and not excluded[j]
+            and not not_response
+            and ("peaks_ms" in series.extra)
+        ):
+            for kind, key in (("peak", "peaks_ms"), ("trough", "troughs_ms")):
+                for time in (series.extra[key][j] or [])[1:]:
+                    if time is not None and options.window_ms[0] <= time <= options.window_ms[1]:
+                        k = int(np.argmin(np.abs(t - time)))
+                        peaks.append((kind, float(t[k]), float(waves[j, k] + offset)))
         traces.append(
             {
                 "t": t,
@@ -351,9 +417,10 @@ def marked_thresholds(series: LevelSeries, options: StackOptions) -> list[tuple[
     Returns
     -------
     list[tuple[str, float, str]]
-        (name, dB SPL, color) for the fit (red) and/or tracked (magenta) threshold
+        (name, dB SPL, color) for the fit (red) and/or tracked (magenta) threshold, and the
+        method's own threshold ("ML", dark gold: ABRA's network) where it has one
     """
-    return [
+    marked: list[tuple[str, float, str]] = [
         (name, value, color)
         for name, value, color in (
             ("fit", series.threshold_p1n1_db, FIT_COLOR),
@@ -361,6 +428,9 @@ def marked_thresholds(series: LevelSeries, options: StackOptions) -> list[tuple[
         )
         if options.marking in ("both", name)
     ]
+    if np.isfinite(series.threshold_ml_db):
+        marked.append(("ML", series.threshold_ml_db, ML_COLOR))
+    return marked
 
 
 def time_ticks(window_ms: tuple[float, float]) -> tuple[np.ndarray, list[str]]:
@@ -397,7 +467,8 @@ def draw_stack(
     is magenta (when both are at one level, the trace is red and its label magenta). Traces
     at or above the fit threshold are black, those below gray. P1 (up triangle) and N1 (down
     triangle) are marked wherever they were found. The level of each trace is written at its
-    right.
+    right. With options.show_min_latency, a vertical dashed line marks the series' Minimum
+    Latency.
 
     Superimposed runs (run_color given) and the threshold marking options are drawn as
     stack_traces describes. The time axis has a tick every 1 ms, labeled every 5 ms.
@@ -456,8 +527,11 @@ def draw_stack(
             else {"boxstyle": "square,pad=0.15", "fill": False, "edgecolor": trace["box"]},
         )
         for kind, t_peak, y_peak in trace["peaks"]:
-            marker: str = "^" if kind == "p1" else "v"
-            ax.plot(t_peak, y_peak, marker, color=trace["color"], markersize=4)
+            marker: str = "^" if kind in ("p1", "peak") else "v"
+            size: float = 4 if kind in ("p1", "n1") else 3  # P1/N1 larger than waves II-V
+            ax.plot(t_peak, y_peak, marker, color=trace["color"], markersize=size)
+    if options.show_min_latency and np.isfinite(series.min_latency_ms):
+        ax.axvline(series.min_latency_ms, color=MIN_LATENCY_COLOR, linestyle="--", linewidth=0.8)
     ax.set_xlim(options.window_ms[0], options.window_ms[1] + 0.8)
     ticks, tick_labels = time_ticks(options.window_ms)
     ax.set_xticks(ticks, tick_labels)

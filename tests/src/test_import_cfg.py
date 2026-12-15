@@ -91,7 +91,7 @@ def db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
     )
     connection.execute(
         "INSERT INTO analysis_params (scope, scope_id, invert, min_latency_ms) "
-        "VALUES ('dataset', 1, 1, 2.2)"
+        "VALUES ('dataset', 1, 1, 1.2)"  # minlat 2.2 from the trace start (import_datasets)
     )
     for i, folder in enumerate(FOLDERS, start=1):
         subject_id: int | None = i if i < 4 else None
@@ -142,7 +142,7 @@ def test_dataset_parameters(cfg_file: Path, db: sqlite3.Connection) -> None:
             "max_dur_ms": 12.0,
             "click_threshold_factor": 3.0,
             "tone_threshold_factor": 4.0,
-            "min_latency_ms": 2.2,
+            "min_latency_ms": 1.2,  # 2.2 ms from the trace start: from the stimulus onset
             "invert": 0,
             "scale": 0.1,
             "fit_index": 2,
@@ -153,10 +153,11 @@ def test_dataset_parameters(cfg_file: Path, db: sqlite3.Connection) -> None:
 def test_subject_parameters(cfg_file: Path, db: sqlite3.Connection) -> None:
     """A partial key applies to every folder containing it; a subject's own entry wins."""
     import_cfg(db, DATASET, read_abr_sections(cfg_file, "CBA_Age"), SOURCE)
-    n0: dict = {"min_latency_ms": 2.2, "invert": 1, "scale": 1.0, "fit_index": 4}
+    # minimum latencies from the stimulus onset: 1 ms less than the cfg's (from the trace start)
+    n0: dict = {"min_latency_ms": 1.2, "invert": 1, "scale": 1.0, "fit_index": 4}
     assert params(db, "subject") == {
         1: n0,
-        2: {**n0, "min_latency_ms": 2.5, "fit_index": 5, "estimated_threshold_db": 30.0},
+        2: {**n0, "min_latency_ms": 1.5, "fit_index": 5, "estimated_threshold_db": 30.0},
         3: n0,  # its own entry has only an unknown field
     }
 

@@ -11,7 +11,12 @@ import pytest
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
-from abrplotting.click_analysis import plot_click_stack, plot_click_summary, write_click_stacks
+from abrplotting.click_analysis import (
+    StackOptions,
+    plot_click_stack,
+    plot_click_summary,
+    write_click_stacks,
+)
 from abrplotting.database import open_database, set_exclusion, set_param
 from abrplotting.dataset_analysis import (
     RESULT_COLUMNS,
@@ -20,7 +25,7 @@ from abrplotting.dataset_analysis import (
     load_analysis,
     stale_sessions,
 )
-from abrplotting.plot_styles import DEFAULT_COLORS, load_plot_styles
+from abrplotting.plot_styles import DEFAULT_COLORS, group_looks, load_plot_styles
 from abrplotting.scan_data import load_results_root, scan_root
 
 ABR_ROOT: Path = Path("/Volumes/Pegasus_004/ManisLab_Data3/abr_data")
@@ -77,6 +82,45 @@ def test_summary_groups_order_and_exclusions() -> None:
     assert DEFAULT_COLORS[0] == "#1F77B4"
 
 
+def test_summary_legend_symbols_and_ml() -> None:
+    """The threshold legend shows each threshold's symbol (filled, open), and with ABRA's
+    results a third, half-filled one for its own (ML) threshold with a gold median; the
+    title names the method."""
+    figure: Figure = plot_click_summary(synthetic_results(), load_plot_styles(), DATASET)
+    handles: list = figure.axes[1].get_legend().legend_handles
+    assert [h.get_marker() for h in handles] == ["o", "o"]
+    assert handles[0].get_markerfacecolor() != "none" and handles[1].get_markerfacecolor() == "none"
+    results: pd.DataFrame = synthetic_results()
+    results["method"], results["threshold_ml_db"] = "abra", 45.0
+    figure = plot_click_summary(results, load_plot_styles(), DATASET)
+    ax_thr = figure.axes[1]
+    labels: list[str] = [text.get_text() for text in ax_thr.get_legend().get_texts()]
+    assert labels[-1] == "ML (half-filled; median)"
+    assert ax_thr.get_legend().legend_handles[-1].get_fillstyle() == "bottom"
+    ml_points: list = [line for line in ax_thr.get_lines() if line.get_fillstyle() == "bottom"]
+    assert len(ml_points) == 3 and all(np.all(line.get_ydata() == 45.0) for line in ml_points)
+    medians: list[float] = [float(c.get_segments()[0][0][1]) for c in ax_thr.collections
+                            if not isinstance(c, PathCollection)]  # fmt: skip
+    assert medians[-3:] == [33.0, 40.0, 45.0]  # fit, tracked, ML
+    assert "ABRA (machine learning)" in figure._suptitle.get_text()
+
+
+def test_line_only_markers_are_filled() -> None:
+    """A group's line-only marker ("x", "+", "|") is drawn filled ("X", "P", "o"), so its
+    thresholds can be shown filled or open."""
+    styles: dict = {
+        "groups": {
+            name: {"color": "#000000", "marker": marker}
+            for name, marker in (("a", "x"), ("b", "+"), ("c", "|"), ("d", "d"))
+        },
+        "datasets": {},
+    }
+    _, looks = group_looks(styles, DATASET, ["a", "b", "c", "d"])
+    assert {group: marker for group, (_, marker) in looks.items()} == {
+        "a": "X", "b": "P", "c": "o", "d": "d",
+    }  # fmt: skip
+
+
 def test_load_results_root(tmp_path: Path) -> None:
     """results_root is read for the computer; without it the error says what to add."""
     path: Path = tmp_path / "data_roots.toml"
@@ -104,7 +148,7 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     )
     connection.execute(
         "INSERT INTO analysis_params (scope, scope_id, invert, min_latency_ms) "
-        "VALUES ('dataset', 1, 1, 2.2)"
+        "VALUES ('dataset', 1, 1, 1.2)"  # Reggie_CBA_Age's 2.2 ms from the trace start
     )
     connection.execute(
         "UPDATE dataset_members SET exclude = 1, exclude_reason = 'test' WHERE session_id IN "
@@ -155,9 +199,12 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     # the run's waveforms and peaks, for the stacks: P1 at 90 dB as in the baseline latmap
     run: LevelSeries = next(r for r in click_runs if r.subject == "CBA_F_N000_p18_NT")
     assert run.waves_uv.shape == (15, 1250) and run.excluded
+    assert run.latency_reference_ms == 1.0 and run.t_ms[0] == -1.0  # ABR4
     # bug fixed 2026-12-15: 2.7611 came from the linspace time base; exact samples: 2.76
     # assert run.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
-    assert run.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
+    # bug fixed 2026-12-15: P1 is measured from the stimulus onset (1 ms into the trace)
+    # assert run.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
+    assert run.p1_ms[-1] == pytest.approx(1.76, abs=1e-6)
     assert run.n1_ms[-1] > run.p1_ms[-1]
     assert not results["trace_excluded"].any()
     # a trace excluded by hand: re-analyzed (that subject only), the trace is kept and
@@ -181,6 +228,14 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     assert stale_sessions(connection, DATASET, "click", cache) == [session_id]
     set_param(connection, "session", session_id, "min_latency_ms", None)
     assert stale_sessions(connection, DATASET, "click", cache) == []
+    # so does a latency reference set for one of its runs
+    run_id: int = connection.execute(
+        "SELECT run_id FROM runs WHERE session_id = ? AND stimulus = 'click'", (session_id,)
+    ).fetchone()[0]
+    set_param(connection, "run", run_id, "latency_reference_ms", 1.1)
+    assert stale_sessions(connection, DATASET, "click", cache) == [session_id]
+    set_param(connection, "run", run_id, "latency_reference_ms", None)
+    assert stale_sessions(connection, DATASET, "click", cache) == []
     # averaging is done when loading: turning it on does not make an analysis stale
     set_param(connection, "dataset", 1, "average_repeats", 1)
     assert stale_sessions(connection, DATASET, "click", cache) == []
@@ -191,7 +246,9 @@ def test_analyze_clicks_on_real_data(tmp_path: Path) -> None:
     assert np.isnan(again.p1_ms[0]) and np.isnan(again.p1n1_uv[0])
     # bug fixed 2026-12-15: 2.7611 came from the linspace time base; exact samples: 2.76
     # assert again.p1_ms[-1] == pytest.approx(2.7611, abs=1e-3)
-    assert again.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
+    # bug fixed 2026-12-15: P1 is measured from the stimulus onset (1 ms into the trace)
+    # assert again.p1_ms[-1] == pytest.approx(2.76, abs=1e-6)
+    assert again.p1_ms[-1] == pytest.approx(1.76, abs=1e-6)
     assert results["trace_excluded"].tolist() == [spl == run.spls[0] for spl in results["spl"]]
 
 
@@ -225,6 +282,22 @@ def test_click_stack() -> None:
     markers: list[str] = [line.get_marker() for line in ax.get_lines() if line.get_marker() in "^v"]
     assert markers.count("^") == 5 and markers.count("v") == 5  # found at every level
     assert "EXCLUDED: test" in ax.get_title(loc="left")
+
+
+def test_click_stack_min_latency_line() -> None:
+    """With show_min_latency the PDF stack has a dashed line at the Minimum Latency; not
+    without it."""
+    run: LevelSeries = synthetic_run()
+    run.min_latency_ms = 1.2
+
+    def dashed(options: StackOptions) -> list[float]:
+        ax = plot_click_stack(run, options).axes[0]
+        return [
+            float(line.get_xdata()[0]) for line in ax.get_lines() if line.get_linestyle() == "--"
+        ]
+
+    assert dashed(StackOptions()) == []
+    assert dashed(StackOptions(show_min_latency=True)) == [pytest.approx(1.2)]
 
 
 def test_click_stack_excluded_trace() -> None:

@@ -41,8 +41,12 @@ class Analyzer(object):
         return baseline
 
     def analyze(
-        self, timebase: np.ndarray, waves: np.ndarray, response_window: List = [2.2, 8.0], dev=2.5,
-        spls: list = None
+        self,
+        timebase: np.ndarray,
+        waves: np.ndarray,
+        response_window: List = [2.2, 8.0],
+        dev=2.5,
+        spls: list = None,
     ):
         """Perform initial analysis to get Buran's results, peak-to-peak IO,
         and the rms of the signal an the baseline.
@@ -257,7 +261,7 @@ class Analyzer(object):
         """
         self.timebase = timebase
         refwin = self.gettimeindices(baseline_window)
-        sds = np.std(waves[:, refwin[0] : refwin[-1]], axis=1)*SD
+        sds = np.std(waves[:, refwin[0] : refwin[-1]], axis=1) * SD
         # bug fixed 2026-12-10: SD was applied twice (criterion SD**2 x baseline SD, 6.25x for
         # SD=2.5); the criterion is SD x the mean baseline SD
         # self.median_sd = np.nanmean(sds)*SD # np.nanmedian(sds)
@@ -286,7 +290,7 @@ class Analyzer(object):
             self.p1n1p2_amplitudes.append([s, p1n1p2_i])
             self.p1n1_amplitudes.append([s, p1n1_i])
             # print("spl:", s, "p1n1_i: ", p1n1_i)
-            true_thr = 100.0 # start at the top
+            true_thr = 100.0  # start at the top
             # continue
             if p1_lat > 4.25:
                 n_consec_fails += 1

@@ -39,6 +39,7 @@ from pathlib import Path
 from abrplotting.abr_dataclasses import ABR_Data
 from abrplotting.abr_funcs import ABRFuncs
 from abrplotting.database import DATABASE_FILE, open_database
+from abrplotting.db_reader import ABR4_ONSET_MS
 from abrplotting.version import get_version_string
 
 DEFINITIONS_FILE: Path = Path(__file__).resolve().parents[2] / "ABR_Datasets.py"
@@ -157,7 +158,10 @@ def import_datasets(
             connection.execute(
                 "INSERT INTO analysis_params (scope, scope_id, invert, min_latency_ms) "
                 "VALUES ('dataset', ?, ?, ?)",
-                (dataset_id, int(settings.invert), settings.minlat),
+                # bug fixed 2026-12-15: minlat is from the start of the trace; times are now
+                # measured from the stimulus onset, ABR4_ONSET_MS into the trace (schema 9)
+                # (dataset_id, int(settings.invert), settings.minlat),
+                (dataset_id, int(settings.invert), round(settings.minlat - ABR4_ONSET_MS, 6)),
             )
         sessions: list[sqlite3.Row] = connection.execute(
             "SELECT session_id, data_directory FROM sessions WHERE data_directory LIKE ?",
