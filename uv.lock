@@ -51,7 +51,7 @@ requires-dist = [
     { name = "numpy", specifier = "<2.3.0" },
     { name = "openpyxl", specifier = ">=3.1.2" },
     { name = "pandas" },
-    { name = "pyabr3", editable = "../pyabr3" },
+    { name = "pyabr3", git = "https://github.com/pbmanis/pyabr3?branch=restructure" },
     { name = "pylibrary", git = "https://github.com/pbmanis/pylibrary" },
     { name = "pyqt6", specifier = ">=6.7" },
     { name = "pyqtgraph", specifier = ">=0.13.7" },
@@ -1159,7 +1159,7 @@ wheels = [
 [[package]]
 name = "pyabr3"
 version = "2026.12.15.0"
-source = { editable = "../pyabr3" }
+source = { git = "https://github.com/pbmanis/pyabr3?branch=restructure#f801436b17b919dc49891c46646f34fe79500986" }
 dependencies = [
     { name = "kneed" },
     { name = "lmfit" },
@@ -1178,45 +1178,6 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "seaborn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "kneed" },
-    { name = "lmfit" },
-    { name = "matplotlib", specifier = ">=3.10.1" },
-    { name = "nidaqmx", marker = "extra == 'acquisition'" },
-    { name = "numpy", specifier = ">=2.0,<3" },
-    { name = "openpyxl", specifier = ">=3.1.2" },
-    { name = "pandas" },
-    { name = "pint", specifier = ">=0.24" },
-    { name = "psutil", specifier = ">=6.1.0" },
-    { name = "pyaudio", marker = "extra == 'acquisition'" },
-    { name = "pylibrary", git = "https://github.com/pbmanis/pylibrary.git?rev=main" },
-    { name = "pyparsing", specifier = ">=3.2.3" },
-    { name = "pyqt6", specifier = ">=6.7" },
-    { name = "pyqt6-sip", specifier = ">=13.8" },
-    { name = "pyqtgraph", specifier = ">=0.13.7" },
-    { name = "resampy", specifier = "==0.4.3" },
-    { name = "scikit-learn", specifier = ">=1.4.2" },
-    { name = "scipy", specifier = ">=1.15.0" },
-    { name = "seaborn" },
-    { name = "sounddevice", marker = "extra == 'acquisition'", specifier = ">=0.5.2" },
-    { name = "tdtpy", marker = "sys_platform == 'win32' and extra == 'acquisition'", editable = "../pyabr3/tdtpy" },
-]
-provides-extras = ["acquisition"]
-
-[package.metadata.requires-dev]
-build = [{ name = "pyinstaller", specifier = ">=6.0" }]
-dev = [
-    { name = "mypy", specifier = ">=1.13" },
-    { name = "pyabr3", extras = ["acquisition"] },
-    { name = "pytest", specifier = ">=8.4.1" },
-    { name = "ruff", specifier = "==0.17.6" },
-]
-docs = [
-    { name = "sphinx", specifier = ">=8.0" },
-    { name = "sphinx-rtd-theme", specifier = ">=3.0" },
 ]
 
 [[package]]

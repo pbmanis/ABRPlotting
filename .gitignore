@@ -116,3 +116,5 @@ venv.bak/
 .mypy_cache/
 archive/plotABRs_formerge.py
 archive/plotABRs_old.py
+config/data_roots.toml
+.gitignore
