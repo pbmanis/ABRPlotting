@@ -119,10 +119,16 @@ from abrplotting.db_reader import READER_DEFAULTS
 from abrplotting.detectors import METHODS
 from abrplotting.detectors.abra import THRESHOLD_MODEL, WAVE1_MODEL
 from abrplotting.detectors.abra import models_folder as abra_models_folder
-from abrplotting.import_datasets import import_datasets, load_definitions
+from abrplotting.import_datasets import import_datasets, import_folder_datasets, load_definitions
 from abrplotting.import_subjects import import_subjects
 from abrplotting.plot_styles import NO_GROUP, group_looks, load_plot_styles
-from abrplotting.scan_data import load_data_roots, load_results_root, resolve_copies, scan_root
+from abrplotting.scan_data import (
+    load_data_roots,
+    load_folder_roots,
+    load_results_root,
+    resolve_copies,
+    scan_root,
+)
 from abrplotting.tone_analysis import plot_tone_summary, write_tone_grids
 from abrplotting.version import get_version_string
 
@@ -691,6 +697,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.db_path: Path = Path(db_path)
         self.connection: sqlite3.Connection = open_database(self.db_path)
         self.root_paths: dict[str, Path] = root_paths if root_paths else load_data_roots()
+        # roots holding <dataset>/<group>/<subject> folders, from the same file as root_paths
+        self.folder_roots: set[str] = set() if root_paths else load_folder_roots()
         self.results_root: Path | None = results_root
         self.styles: dict = load_plot_styles()
         # the last analysis: dataset, stimulus, results, series and problems
@@ -1836,6 +1844,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Scan every data root for new runs, then add subjects and dataset members."""
         db_path: Path = self.db_path
         root_paths: dict[str, Path] = self.root_paths
+        folder_roots: set[str] = self.folder_roots
 
         def scan(progress: Callable[[str], None]) -> str:
             connection: sqlite3.Connection = open_database(db_path)
@@ -1843,12 +1852,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 added: list[str] = []
                 for name, mount in root_paths.items():
                     progress(f"Scanning {name:s} ({mount!s}) ...")
-                    summary: dict = scan_root(connection, name, mount, SCAN_SUBDIR)
+                    # a folder root holds its datasets at the mount point, not in abr_data
+                    subdir: str = "" if name in folder_roots else SCAN_SUBDIR
+                    try:
+                        summary: dict = scan_root(connection, name, mount, subdir)
+                    except FileNotFoundError as err:
+                        added.append(str(err))
+                        continue
                     added.append(f"{name:s}: {summary['sessions']:d} sessions, "
                                  f"{summary['runs']:d} runs added")  # fmt: skip
                 resolve_copies(connection, root_paths)
                 import_subjects(connection, root_paths)
-                import_datasets(connection, load_definitions())
+                # the ABR_Datasets.py datasets are in abr_data; with only folder roots they
+                # would all be created empty
+                if len(set(root_paths) - folder_roots) > 0:
+                    import_datasets(connection, load_definitions())
+                import_folder_datasets(connection, folder_roots)
             finally:
                 connection.close()
             return "; ".join(added)

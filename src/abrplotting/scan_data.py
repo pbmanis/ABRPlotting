@@ -114,6 +114,31 @@ def load_results_root(path: Path = DATA_ROOTS_FILE, computer: str | None = None)
     return Path(config[computer]["results_root"])
 
 
+def load_folder_roots(path: Path = DATA_ROOTS_FILE, computer: str | None = None) -> set[str]:
+    """Read which data roots hold <dataset>/<group>/<subject> folders on this computer.
+
+    Such a root is scanned from its mount point (not abr_data), and its datasets and groups
+    are the folder names (import_datasets.import_folder_datasets).
+
+    Parameters
+    ----------
+    path : Path, optional
+        the data roots file, by default DATA_ROOTS_FILE
+    computer : str | None, optional
+        computer name, by default this computer's host name without its domain
+
+    Returns
+    -------
+    set[str]
+        the data root names in "folder_roots" in the computer's table (empty if none)
+    """
+    if computer is None:
+        computer = socket.gethostname().split(".")[0]
+    with open(path, "rb") as fh:
+        config: dict = tomllib.load(fh)
+    return set(config.get(computer, {}).get("folder_roots", []))
+
+
 def add_runs(
     connection: sqlite3.Connection, root_name: str, root_path: Path, subject_folder: Path,
     runs: list[Run],
@@ -187,9 +212,17 @@ def scan_root(
     dict
         "folders": subject folders with runs, "sessions" and "runs": the numbers added,
         "problems": list of (folder, error message) for folders that could not be read
+
+    Raises
+    ------
+    FileNotFoundError
+        if the directory to scan does not exist (os.walk would find nothing, silently)
     """
     summary: dict = {"folders": 0, "sessions": 0, "runs": 0, "problems": []}
-    for dirpath, dirnames, _ in os.walk(Path(root_path, subdir)):
+    scan_folder: Path = Path(root_path, subdir)
+    if not scan_folder.is_dir():
+        raise FileNotFoundError(f"{root_name:s}: folder to scan not found: {scan_folder!s}")
+    for dirpath, dirnames, _ in os.walk(scan_folder):
         # run folders are read with their subject folder; hidden folders are not data
         dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not is_run_folder(d))
         subject_folder: Path = Path(dirpath)

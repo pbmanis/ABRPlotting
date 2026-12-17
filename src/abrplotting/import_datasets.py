@@ -190,6 +190,60 @@ def import_datasets(
     return review
 
 
+def import_folder_datasets(connection: sqlite3.Connection, folder_roots: set[str]) -> int:
+    """Create datasets and their members from <dataset>/<group>/<subject> folders.
+
+    For the data roots laid out this way (scan_data.load_folder_roots), each session in a
+    subject folder two levels below the root joins the dataset named by the first folder,
+    in the group named by the second. Sessions at other depths are not members. As in
+    import_datasets, existing datasets and members are left as they are.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        the catalog database
+    folder_roots : set[str]
+        the data root names laid out as <dataset>/<group>/<subject>
+
+    Returns
+    -------
+    int
+        the number of members added
+    """
+    n_added: int = 0
+    for root_name in sorted(folder_roots):
+        sessions: list[sqlite3.Row] = connection.execute(
+            "SELECT session_id, data_directory FROM sessions WHERE data_root = ?",
+            (root_name,),
+        ).fetchall()
+        for session in sessions:
+            parts: tuple[str, ...] = Path(session["data_directory"]).parts
+            if len(parts) != 3:
+                continue
+            dataset, group = parts[0], parts[1]
+            cursor: sqlite3.Cursor = connection.execute(
+                "INSERT OR IGNORE INTO datasets (name, description) VALUES (?, ?)",
+                (dataset, f"from the folders of {root_name:s}"),
+            )
+            dataset_id: int = connection.execute(
+                "SELECT dataset_id FROM datasets WHERE name = ?", (dataset,)
+            ).fetchone()[0]
+            if cursor.rowcount == 1:  # a new dataset: the speaker distance of every dataset
+                connection.execute(
+                    "INSERT INTO analysis_params (scope, scope_id, speaker_distance_cm) "
+                    "VALUES ('dataset', ?, 5.0)",
+                    (dataset_id,),
+                )
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO dataset_members (dataset_id, session_id, group_name) "
+                "VALUES (?, ?, ?)",
+                (dataset_id, session["session_id"], group),
+            )
+            n_added += cursor.rowcount
+    connection.commit()
+    return n_added
+
+
 def write_datasets_review(review: list[tuple[str, str]], folder: Path) -> Path | None:
     """Write the dataset notes to a new CSV file.
 

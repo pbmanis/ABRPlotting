@@ -7,3 +7,12 @@ results_root = "/Volumes/Pegasus_004/ManisLab_Data3/abr_results/"
 
 [Lytle2.data_roots]
 manislab_data3 = "/Volumes/Pegasus_004/ManisLab_Data3"
+
+# A root listed in "folder_roots" holds <dataset>/<group>/<subject> folders at its mount
+# point (no abr_data folder); a scan makes its datasets and groups from the folder names.
+# [MyWindowsPC]
+# results_root = "D:/abr_results/"
+# folder_roots = ["abr_core_data"]
+#
+# [MyWindowsPC.data_roots]
+# abr_core_data = "D:/abr_core_data"

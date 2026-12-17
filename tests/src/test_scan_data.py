@@ -13,6 +13,7 @@ import pytest
 from abrplotting.database import open_database
 from abrplotting.scan_data import (
     load_data_roots,
+    load_folder_roots,
     resolve_copies,
     scan_root,
     write_copies_review,
@@ -122,6 +123,27 @@ def test_load_data_roots(tmp_path: Path) -> None:
     }
     with pytest.raises(KeyError, match="Tamalpais"):
         load_data_roots(path, "Tamalpais")
+
+
+def test_load_folder_roots(tmp_path: Path) -> None:
+    """Folder roots are read for the named computer; none when the key or table is missing."""
+    path: Path = tmp_path / "data_roots.toml"
+    path.write_text(
+        '[Lytle2.data_roots]\nmanislab_data3 = "/Volumes/Pegasus_004/ManisLab_Data3"\n'
+        '[WinPC]\nfolder_roots = ["abr_core_data"]\n'
+        '[WinPC.data_roots]\nabr_core_data = "D:/abr_core_data"\n'
+    )
+    assert load_folder_roots(path, "WinPC") == {"abr_core_data"}
+    assert load_folder_roots(path, "Lytle2") == set()
+    assert load_folder_roots(path, "Tamalpais") == set()
+
+
+def test_scan_missing_folder_is_an_error(tmp_path: Path) -> None:
+    """A folder to scan that does not exist is reported, not scanned as empty."""
+    connection: sqlite3.Connection = open_database(tmp_path / "test.sqlite")
+    with pytest.raises(FileNotFoundError, match="abr_data"):
+        scan_root(connection, ROOT_NAME, tmp_path / "root", "abr_data")
+    connection.close()
 
 
 # copies of ABR4 runs: (file path under <root>/abr_data, contents). By default a file's
