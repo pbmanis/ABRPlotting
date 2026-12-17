@@ -1,7 +1,8 @@
 import os.path
 from pathlib import Path
 from re import S
-from termios import NL1
+# bug fixed 2026-12-17: termios is POSIX-only (fails on Windows); NL1 was never used
+# from termios import NL1
 from tkinter import NONE
 from typing import List, Union
 
