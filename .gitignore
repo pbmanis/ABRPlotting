@@ -12,6 +12,8 @@ abrp_venv/*
 
 # output datasets
 ABR_CSVs/*
+catalog/*
+config/data_roots.toml
 
 # local tests during development
 test_plots/*
