@@ -52,7 +52,7 @@ include = ["abrplotting*"]
 
 [tool.uv.sources]
 pylibrary = { git = "https://github.com/pbmanis/pylibrary" }
-pyabr3 = { path = "../pyabr3", editable = true }
+pyabr3 = { git = "https://github.com/pbmanis/pyabr3", branch = "cleanup_pbm" }
 
 [tool.ruff]
 line-length = 100
